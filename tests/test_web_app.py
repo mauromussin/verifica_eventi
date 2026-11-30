@@ -1,6 +1,5 @@
 import http.client
 import json
-import os
 import tempfile
 import threading
 import time
@@ -132,8 +131,6 @@ class WebIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("non è valido", result["error"])
 
-    @unittest.skipUnless(os.environ.get("PLOTLY_IMAGE_ENGINE") == "kaleido",
-                         "Il test completo richiede il container con Kaleido.")
     def test_full_workflow_and_repeat(self):
         output = self.root / "output"
         output.mkdir(exist_ok=True)
@@ -149,6 +146,7 @@ class WebIntegrationTests(unittest.TestCase):
             self.assertIn(str(page), PdfReader(output / "Allegato_completo.pdf").pages[0].extract_text())
             self.assertTrue((output / "100_output_events.html").is_file())
             self.assertTrue((output / "100_output_events.html.png").is_file())
+            self.assertEqual((output / "100_output_events.html.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
             self.assertTrue((output / "100_output_events.pdf").is_file())
         self.assertFalse(list(output.glob(".verifica-eventi-*")))
 

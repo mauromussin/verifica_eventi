@@ -45,13 +45,13 @@ Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il pe
 
 I risultati sono scritti nella cartella di output condivisa. I file con lo stesso nome vengono sovrascritti; gli altri file già presenti non vengono cancellati. I file temporanei della nuova elaborazione sono isolati dai risultati precedenti. Il registro può segnalare stazioni saltate: controllarlo anche quando l'elaborazione termina. Per fermare il servizio usare `docker compose down`.
 
-L'immagine costruita usa Kaleido, già presente nell'immagine base, per esportare i grafici; non richiede un'installazione di Orca sull'host.
+L'immagine costruita usa Kaleido, già presente nell'immagine base, per esportare i grafici.
 
 ## Installazione ed esecuzione CLI
 
 - Python 3.11 (la versione usata dalla workflow CI).
 - Dipendenze Python elencate in `requirements.txt`.
-- Plotly Orca installato e disponibile nel `PATH`: viene usato per esportare i grafici PNG.
+- Kaleido, incluso nelle dipendenze Python, per esportare i grafici PNG.
 
 Da una shell nella cartella del repository:
 
@@ -77,7 +77,7 @@ Installare le dipendenze:
 python -m pip install -r requirements.txt
 ```
 
-Installare Orca seguendo le istruzioni del [progetto Plotly Orca](https://github.com/plotly/orca/releases) e verificare che il comando sia raggiungibile tramite `PATH`. La generazione dei PDF nel flusso principale usa ReportLab; `wkhtmltopdf` non è necessario per questo flusso.
+La generazione dei PDF nel flusso principale usa ReportLab; `wkhtmltopdf` non è necessario per questo flusso.
 
 ## File di input
 

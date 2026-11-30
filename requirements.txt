@@ -3,6 +3,7 @@ Markdown==3.8
 matplotlib==3.10.1
 pandas==2.2.3
 pdfkit==1.0.0
+kaleido==0.2.1
 plotly==5.15.0
 PyPDF2==3.0.1
 reportlab==4.3.1

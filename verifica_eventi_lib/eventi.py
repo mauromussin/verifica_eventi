@@ -81,9 +81,7 @@ def plot_merged_df_plotly(merged_df, output_file=None, y_min=35, y_max=90, sogli
     if output_file:
         pio.write_html(fig, file=output_file, auto_open=False)
         print(f"Grafico salvato in {output_file}")
-        #fig.write_image(f'{output_file}.png')
-        fig.write_image(f'{output_file}.png', engine=os.environ.get("PLOTLY_IMAGE_ENGINE", "orca"))
-        #pio.write_image(fig, file=f'{output_file}.png', format="png")
+        fig.write_image(f'{output_file}.png', engine="kaleido")
     else:
         fig.show()
 

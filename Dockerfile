@@ -6,8 +6,7 @@ COPY verifica_eventi_lib/ ./verifica_eventi_lib/
 COPY web/ ./web/
 
 ENV PYTHONPATH=/app/src \
-    PYTHONUNBUFFERED=1 \
-    PLOTLY_IMAGE_ENGINE=kaleido
+    PYTHONUNBUFFERED=1
 EXPOSE 8000
 ENTRYPOINT ["python", "-u", "/app/src/web_app.py"]
 CMD []
