@@ -1,111 +1,152 @@
-# Verifica Eventi Acustici - Analisi e Reportistica
+# Verifica eventi acustici
 
-Questo repository contiene script Python per l'analisi e la reportistica di dati relativi alla verifica di eventi acustici.
+Applicazione Python per confrontare le serie temporali acustiche di una stazione con quelle ARPA, individuare gli eventi sopra soglia e produrre grafici e report PDF.
 
-## Contenuti
+## Come funziona
 
-1.  **`verifica_eventi_lib/eventi.py`**: Script per l'elaborazione di file di dati e la generazione di un DataFrame contenente informazioni sugli eventi acustici.
-2.  **`verifica_eventi_lib/report_eventi.py`**: Script per la creazione di report PDF combinando un'immagine PNG e dati tabellari da un file HTML.
-3.  **`main.py`**: Script principale per l'esecuzione sequenziale di `eventi.py` e `report_eventi.py`.
+L'interfaccia web e la CLI eseguono la stessa elaborazione di base:
 
----
-### Prerequisiti
-- Installare requirements (sono state inserite le versioni funzionanti)
-- Installare orca e assicurarsi che sia nel PATH (vedi https://github.com/plotly/orca/releases)
+1. Legge un CSV di configurazione con le stazioni e i relativi parametri.
+2. Per ogni riga, carica la serie della stazione e quella ARPA e le allinea sui timestamp comuni. Se `abs(lag)` è maggiore di 3 secondi, applica lo sfasamento alla serie ARPA.
+3. Identifica gli intervalli consecutivi in cui almeno una delle due serie supera la soglia per almeno la durata indicata. Calcola per ciascun intervallo SEL, durata, LAeq e LMax per entrambe le serie.
+4. Genera un grafico Plotly (HTML interattivo e immagine PNG) e una pagina HTML con gli eventi e il confronto statistico (medie, varianze e test a due campioni di Kolmogorov-Smirnov).
+5. Crea un PDF per stazione e li unisce in `Allegato_completo.pdf`, ordinandoli secondo la configurazione dell'aeroporto.
 
----
-## `verifica_eventi_lib/eventi.py`
+I moduli principali sono:
 
-Questo script Python ha lo scopo di elaborare un file di dati (ad esempio, un CSV) contenente informazioni sugli eventi acustici e di generare un DataFrame contenente informazioni riassuntive sugli eventi.
+- `verifica_eventi_lib/eventi.py`: lettura dei dati, allineamento, identificazione degli eventi, statistiche e grafici.
+- `verifica_eventi_lib/report_eventi.py`: conversione delle tabelle HTML e dei grafici in PDF.
+- `verifica_eventi_lib/report_merge.py`: ordinamento e unione dei PDF con numerazione delle pagine.
+- `main.py`: ingresso dell'applicazione e coordinamento del flusso.
+- `web_app.py` e `web/index.html`: servizio e interfaccia web.
 
-### Funzionalità
+## Avvio con Docker Compose
 
-* Lettura di file di dati in formato CSV.
-* Elaborazione dei dati per estrarre informazioni rilevanti sugli eventi acustici.
-* Generazione di un DataFrame contenente informazioni riassuntive sugli eventi.
+Sono necessari Docker Desktop avviato e l'accesso all'immagine base `registry.gitlab.com/uo-agf-arpa-lomb/verifica_eventi:latest`. Dalla cartella del repository:
 
-### Come Utilizzare
+```powershell
+docker compose up --build -d
+```
 
-Le funzioni contenute in questo modulo sono utilizzate dallo script `main.py` per l'elaborazione dei dati.
+Aprire [http://localhost:8765](http://localhost:8765). Il servizio è pubblicato solo su localhost e non prevede autenticazione: non esporlo su una rete non fidata. Se la porta 8765 è occupata, impostare un'altra porta prima dell'avvio, ad esempio `$env:WEB_PORT = '8766'` in PowerShell, e aprire l'indirizzo corrispondente.
 
----
+La cartella Windows `E:\Checklist` è montata nel container come `/data`. Se necessario, scegliere un'altra cartella **prima dell'avvio**, senza modificare il file Compose:
 
+```powershell
+$env:HOST_DATA_DIR = 'E:\AltraCartella'
+docker compose up --build -d
+```
 
+Nella pagina selezionare il CSV con **Sfoglia**, oppure inserirne il percorso sotto `/data` e premere **Carica e valida**. L'anteprima mostra tutte le colonne e gli eventuali errori. Per modificare i valori, spuntare **Modifica**, cambiare le celle e scegliere **Salva modifiche**: il CSV originale viene sovrascritto solo dopo una validazione riuscita. **Annulla modifiche / ricarica** ripristina i dati presenti sul disco. Se il file viene modificato esternamente, occorre ricaricarlo prima di salvare o avviare.
 
-## `verifica_eventi_lib/report_eventi.py`
+La validazione controlla intestazioni, valori richiesti e numerici, ID duplicati, esistenza dei file di misura e codice aeroporto nel percorso. Non verifica il formato interno o il contenuto delle misure: eventuali errori di lettura restano visibili nel registro durante l'elaborazione. Il CSV deve essere UTF-8 e non superare 2 MB; il salvataggio mantiene le colonne aggiuntive, ma riscrive il CSV e non crea una copia di backup.
 
-Questo script Python ha lo scopo di generare un file PDF contenente un'immagine (tipicamente un grafico) e una tabella di dati. Prende in input un file immagine PNG e un file HTML contenente una tabella.
+Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il percorso (per esempio `/data/VBS-1-2026/output`); può anche essere nuova. Impostare la prima pagina del PDF unito, predefinita a 10, e avviare l'elaborazione. L'avvio richiede un CSV valido e senza modifiche non salvate. Stato e registro sono visualizzati nella pagina; è consentita una sola elaborazione alla volta.
 
-### Funzionalità
+I risultati sono scritti nella cartella di output condivisa. I file con lo stesso nome vengono sovrascritti; gli altri file già presenti non vengono cancellati. I file temporanei della nuova elaborazione sono isolati dai risultati precedenti. Il registro può segnalare stazioni saltate: controllarlo anche quando l'elaborazione termina. Per fermare il servizio usare `docker compose down`.
 
-* Inserimento Immagine: Inserisce un'immagine PNG centrata nella prima metà di un foglio A4 del PDF.
-* Inserimento Tabella HTML: Converte e inserisce la tabella contenuta nel file HTML nella seconda metà del PDF, mantenendo la formattazione di base della tabella HTML.
-* Formattazione di Base: Imposta una dimensione del font di 10 punti per il testo nel PDF.
-* Unione Elementi: Combina l'immagine e la tabella HTML in un unico file PDF.
+L'immagine costruita usa Kaleido, già presente nell'immagine base, per esportare i grafici; non richiede un'installazione di Orca sull'host.
 
-### Come Utilizzare
+## Installazione ed esecuzione CLI
 
-Le funzioni contenute in questo modulo sono utilizzate dallo script `main.py` per la generazione dei report PDF.
+- Python 3.11 (la versione usata dalla workflow CI).
+- Dipendenze Python elencate in `requirements.txt`.
+- Plotly Orca installato e disponibile nel `PATH`: viene usato per esportare i grafici PNG.
 
----
+Da una shell nella cartella del repository:
 
-## `main.py`
+```text
+python -m venv .venv
+```
 
-Questo script Python contiene le istruzioni principali per eseguire il calcolo degli eventi e la generazione dei report in formato PDF.
+Attivare l'ambiente virtuale:
 
-### Funzionalità
+```powershell
+.\.venv\Scripts\Activate.ps1
+```
 
-* Esecuzione sequenziale delle funzioni di `eventi.py` e `report_eventi.py`.
-* Gestione dell'input del file di dati e della cartella di output per i report PDF.
-* Cancellazione dei file temporanei generati durante l'elaborazione.
-* Crea una pagina HTML con il grafico delle timehistory esplorabile con plotly: la codifica è `<id_stazione>_output_events.html`
+Su macOS/Linux:
 
-### Come Utilizzare
+```sh
+source .venv/bin/activate
+```
 
-Il file di input che contiene tutte le informazioni può essere passato come argomento del file oppure può essere inserito manualmente in fase di esecuzione. Anche la cartella di destinazione dei file PDF può essere passata come argomento oppure viene richiesta in fase di esecuzione.
+Installare le dipendenze:
 
-**Esempio di file di input**
+```text
+python -m pip install -r requirements.txt
+```
 
-Nome;id;file_staz;file_ARPA;thr;dur;lag  
-Arsago Cimitero;10;./Dati_SEA/1009122024.his.txt;Arsago Cimitero 2024.txt;62;17;0  
-Casorate - V. M. Rosa;49;./Dati_SEA/4909122024.his.txt;misura_ARPA_Monterosa_9_12_24.txt;58;20;0  
-Ferno - via Moncucco;6;./Dati_SEA/0604122024.his.txt;Ferno 2024.txt;60;10;0  
-Lonate Cimitero (MM);1505;./Dati_SEA/150504122024.his.txt;misura_ARPA_Lonate_cimitero_4_12_24.txt;67;9;0  
-Lonate - via S. Savina;8;./Dati_SEA/0804122024.his.txt;misura_ARPA_Lonate_SSavina_4_12_24.txt;63;10;0  
-S. Savina Mobile;1518;;;  
-Somma - Morgampo;1519;./Dati_SEA/Temporanea/151910122024.his.txt;misura_ARPA_Morgampo_10_12_24.txt;62;22;0  
-Somma - V. Cabagaggio;45;./Dati_SEA/4517092024.his.txt;misura_ARPA_Cabagaggio_17_9_24.txt;60;22;0  
-Somma - Maddalena;24;./Dati_SEA/2417092024.his.txt;misura_ARPA_Maddalena_17_9_24.txt;58;20;0  
-Somma - Magazzino;3;./Dati_SEA/0309122024.his.txt;misura_ARPA_Magazzino_9_12_24;62;20;0  
-Somma - Rodari;1;;;  
-Turbigo - Via Plati;1515;./Dati_SEA/151509122024.his.txt;Turbigo 2024.txt;55;8;0  
+Installare Orca seguendo le istruzioni del [progetto Plotly Orca](https://github.com/plotly/orca/releases) e verificare che il comando sia raggiungibile tramite `PATH`. La generazione dei PDF nel flusso principale usa ReportLab; `wkhtmltopdf` non è necessario per questo flusso.
 
-*NOTA: per quanto riguarda il lag, conviene prima generare tutti i grafici con lag=0 e poi determinare il lag per 
-ciascuna stazione*
+## File di input
 
-**Esempi di esecuzione:**
+Il file di configurazione è un CSV delimitato da punto e virgola, con intestazioni (sensibili a maiuscole/minuscole) richieste:
 
-* `python main.py nome_file_input.csv cartella_output`
-* `python main.py nome_file_input.csv` (verrà richiesta la cartella di output in fase di esecuzione)
-* `python main.py` (verranno richiesti sia il nome del file di input che la cartella di output in fase di esecuzione)
+| Colonna | Significato |
+| --- | --- |
+| `Nome` | Nome descrittivo della stazione, usato nel titolo del grafico. |
+| `id` | Identificativo numerico della stazione, usato nei nomi dei file generati. |
+| `file_staz` | Percorso del file della stazione in formato HIS/testo supportato. |
+| `file_ARPA` | Percorso del file di misura ARPA in uno dei formati testo supportati. |
+| `thr` | Soglia acustica per l'individuazione degli eventi. |
+| `dur` | Durata minima dell'evento, espressa in campioni (i dati sono elaborati al secondo). |
+| `lag` | Sfasamento in secondi applicato ai timestamp ARPA solo se il valore assoluto è maggiore di 3. |
 
-**Esempi di input in fase di esecuzione:**
+Esempio (una riga per stazione):
 
-* Inserisci la cartella di output per i PDF: `percorso/cartella_output`
-* Inserisci il nome del file da elaborare: `nome_file_input.csv`
+```csv
+Nome;id;file_staz;file_ARPA;thr;dur;lag
+Arsago Cimitero;10;Dati_SEA/1009122024.his.txt;Dati_ARPA/Arsago_2024.txt;62;17;0
+```
 
-**Note:**
+Tutte le colonne sono richieste dal programma e ogni riga deve avere valori validi, incluso `lag`. Se un file non è leggibile, la relativa stazione può essere saltata. I percorsi dei file di misura nel CSV devono essere accessibili al processo: con Docker usare percorsi come `/data/...`; i percorsi relativi sono risolti rispetto a `/app/src`, non rispetto al CSV. Nella CLI sono risolti rispetto alla cartella di lavoro da cui si avvia il comando.
 
-* Assicurati di avere installato le librerie necessarie: `pandas`, `scipy`, `pdfkit`, `reportlab`, `PyPDF2`, e `Pillow` (`PIL`).
-* Potrebbe essere necessario installare anche `wkhtmltopdf`. Consulta la documentazione di `pdfkit` per i dettagli sull'installazione specifica per il tuo sistema operativo.
-* I file `.html.png` e `.stats.html` devono trovarsi nella stessa directory di `main.py`.
-* I file PDF generati verranno salvati nella cartella di output specificata.
-* I file `.stats.html` verranno cancellati dopo la generazione dei PDF.
+Il lettore HIS ricava la data dalla settima riga e legge i dati dopo le prime 16 righe. Per i file ARPA sono riconosciuti due layout: dati separati da `;` dopo 7 righe d'intestazione oppure dati separati da tabulazione dopo 10 righe. I numeri decimali con virgola sono supportati. In entrambi i file i campioni devono essere allineabili per data e ora.
 
+### Codice aeroporto e ordine del report
 
-**TODO**
-- automatizzare la ricerca di delay tra timehistory
-- verificare la possibilità di elaborare file nella intranet
----
+Il codice aeroporto viene ricavato dal nome o dal percorso del file di input, non dai valori delle righe. Deve contenere uno dei codici configurati in `report_merge.py`:
 
-Questo README fornisce una panoramica degli script Python presenti nel repository e le istruzioni di base per il loro utilizzo. Per dettagli più specifici sul codice o sulle dipendenze, si rimanda ai commenti all'interno dei file Python stessi.
+| Codice | Ordine degli ID stazione |
+| --- | --- |
+| `MXP` | 10, 49, 1505, 8, 45, 24, 3, 1519, 1515 |
+| `LIN` | 11, 47, 1 |
+| `BGY` | 5, 10, 15 |
+| `VBS` | 100, 200 |
+
+Per esempio, un file chiamato `MXP-2024.csv` seleziona l'ordine MXP. I grafici con ID non presenti nell'ordine configurato vengono ordinati dopo quelli elencati.
+
+### Esecuzione CLI
+
+Passando input e cartella di output:
+
+```text
+python main.py percorso/input_MXP.csv percorso/output
+```
+
+È possibile omettere la cartella di output (verrà richiesta) oppure entrambi gli argomenti:
+
+```text
+python main.py percorso/input_MXP.csv
+python main.py
+```
+
+La cartella di output viene creata se non esiste.
+
+## File generati
+
+Per ogni stazione elaborata:
+
+- `<id>_output_events.html`: grafico Plotly interattivo.
+- `<id>_output_events.html.png`: immagine del grafico utilizzata nel PDF.
+- `<id>_output_events.stats.html`: tabella degli eventi e confronto statistico, usata temporaneamente per il report.
+- `<id>_output_events.pdf`: report PDF della stazione.
+
+Al termine, i PDF delle stazioni vengono ordinati e uniti in `Allegato_completo.pdf`. I file `.stats.html` vengono rimossi durante la generazione del report; i grafici HTML e PNG restano nella cartella.
+
+La CLI parte dalla pagina 13. L'interfaccia web usa invece il valore indicato nella pagina.
+
+## Note sul confronto statistico
+
+Il report confronta le distribuzioni dei valori SEL, LAeq e LMax delle due serie con un test di Kolmogorov-Smirnov a due campioni. Il codice etichetta l'esito come “simili” quando il p-value è maggiore di 0,05, altrimenti “diverse”; questa etichetta è un risultato del test e non dimostra da sola l'equivalenza delle misure.

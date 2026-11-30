@@ -40,7 +40,7 @@ def get_custom_order_for_airport( input_file: str) :
     if not airport_code:
         raise ValueError(
             f"Nessun aeroporto valido trovato in '{input_file}'. "
-            f"Aeroporti supportati: {supported_airports}"
+            f"Aeroporti supportati: {SUPPORTED_AIRPORTS}"
         )
 
     # 2. Verifica presenza configurazione
@@ -173,11 +173,8 @@ def merge_all (input_file, output_folder, start_page: int = 13):
     # Merge dei file a partire da start_page
 
     final_output = os.path.join(output_folder, "Allegato_completo.pdf")
-    try:
-        merge_pdfs_with_page_numbers(lista_report, final_output, start_page)
-    except Exception as e:
-        print(f"Errore durante il merge dei file pdf: {str(e)}")
-        # Cancella file inutili
+    merge_pdfs_with_page_numbers(lista_report, final_output, start_page)
+    # Cancella file inutili
     for file_da_cancellare in lista_base_nomi:
             try:
                 os.remove(file_da_cancellare)

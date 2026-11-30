@@ -1,0 +1,10 @@
+services:
+  verifica_eventi:
+    build: .
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8765}:8000"
+    volumes:
+      - type: bind
+        source: ${HOST_DATA_DIR:-E:\Checklist}
+        target: /data
+    restart: unless-stopped

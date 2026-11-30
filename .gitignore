@@ -6,6 +6,7 @@
 
 # Ignora file html
 *.html
+!web/index.html
 
 # Ignora file txt e csv
 *.txt

@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verifica eventi acustici</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color: #17283d; background: #f2f5f8; }
+    body { margin: 0; }
+    header { background: #123b59; color: white; padding: 1.5rem max(1.25rem, calc((100% - 820px) / 2)); }
+    h1 { margin: 0; font-size: 1.5rem; }
+    header p { margin: .4rem 0 0; color: #d3e2ed; }
+    main { max-width: 820px; margin: 2rem auto; padding: 0 1.25rem; }
+    section { background: white; border: 1px solid #d6e0e8; border-radius: 8px; padding: 1.5rem; margin-bottom: 1rem; }
+    h2 { font-size: 1.1rem; margin: 0 0 1rem; }
+    label { display: block; font-weight: 600; margin: 1rem 0 .4rem; }
+    .field { display: flex; gap: .5rem; }
+    input { box-sizing: border-box; border: 1px solid #9aabba; border-radius: 4px; padding: .65rem; font: inherit; min-width: 0; }
+    .field input { flex: 1; }
+    input[type=number] { width: 7rem; }
+    button { border: 1px solid #1d5e83; border-radius: 4px; background: white; color: #174e6d; padding: .6rem .9rem; font: inherit; cursor: pointer; }
+    button.primary { background: #17668d; color: white; font-weight: 600; margin-top: 1.3rem; }
+    button:disabled { opacity: .55; cursor: default; }
+    small { display: block; margin-top: .35rem; color: #536a7b; }
+    #error { color: #a22323; white-space: pre-wrap; }
+    #status { font-weight: 600; }
+    pre { overflow: auto; max-height: 24rem; background: #102333; color: #e4edf3; border-radius: 4px; padding: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+    dialog { width: min(90vw, 600px); border: 0; border-radius: 8px; box-shadow: 0 12px 50px #0005; }
+    dialog::backdrop { background: #10233399; }
+    #entries { max-height: 45vh; overflow-y: auto; margin: 1rem 0; }
+    #entries button { display: block; width: 100%; text-align: left; margin: .3rem 0; overflow-wrap: anywhere; }
+    #current { overflow-wrap: anywhere; }
+    .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .table-wrap { overflow-x: auto; margin: 1rem 0; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #d6e0e8; padding: .3rem; text-align: left; }
+    th { background: #eaf1f5; }
+    td textarea { box-sizing: border-box; width: 100%; min-width: 7rem; padding: .5rem; border: 1px solid #9aabba; border-radius: 4px; font: inherit; resize: vertical; }
+    td textarea.dur { width: calc(3ch + 1rem + 2px); min-width: 0; }
+    td textarea.lag { width: calc(4ch + 1rem + 2px); min-width: 0; }
+    td textarea[readonly] { border-color: transparent; background: #f7f9fa; }
+    .validation-errors { color: #a22323; white-space: pre-wrap; }
+    .check-label { display: flex; align-items: center; gap: .5rem; }
+  </style>
+</head>
+<body>
+  <header><h1>Verifica eventi acustici</h1><p>Analisi delle misure e generazione dei report</p></header>
+  <main>
+    <section>
+      <h2>Nuova elaborazione</h2>
+      <p>Seleziona i percorsi nella cartella condivisa <strong>/data</strong>.</p>
+      <form id="form">
+        <label for="input">File di input CSV</label>
+        <div class="field"><input id="input" required placeholder="/data/VBS-1-2026/VBS-1-2026.csv"><button type="button" id="browse-input">Sfoglia</button><button type="button" id="load-input">Carica e valida</button></div>
+        <div id="preview" hidden>
+          <label class="check-label"><input type="checkbox" id="edit"> Modifica</label>
+          <small>Abilita la modifica delle celle. Salva per aggiornare il CSV originale.</small>
+          <div class="table-wrap"><table id="input-table"></table></div>
+          <p id="validation" class="validation-errors" role="status"></p>
+          <div class="actions"><button type="button" id="save-input" disabled>Salva modifiche</button><button type="button" id="discard-input">Annulla modifiche / ricarica</button></div>
+        </div>
+        <label for="output">Cartella di output</label>
+        <div class="field"><input id="output" required placeholder="/data/VBS-1-2026/output"><button type="button" id="browse-output">Sfoglia</button></div>
+        <small>Puoi indicare una nuova cartella: verrà creata automaticamente.</small>
+        <label for="page">Prima pagina del PDF unito</label>
+        <input id="page" type="number" min="1" step="1" value="10" required>
+        <div><button class="primary" id="run" type="submit" disabled>Avvia elaborazione</button></div>
+      </form>
+      <p id="error" role="alert"></p>
+    </section>
+    <section aria-live="polite">
+      <h2>Stato</h2>
+      <p id="status">Pronto.</p>
+      <pre id="log" hidden></pre>
+    </section>
+  </main>
+  <dialog id="browser">
+    <h2 id="browser-title">Seleziona</h2>
+    <p>Cartella: <strong id="current"></strong></p>
+    <div class="actions"><button type="button" id="up">Cartella superiore</button><button type="button" id="select-dir">Usa questa cartella</button></div>
+    <div id="entries"></div>
+    <p id="browse-error" role="alert"></p>
+    <button type="button" id="close">Chiudi</button>
+  </dialog>
+  <script>
+    const $ = id => document.getElementById(id);
+    let mode = "input", current = "/data";
+    let preview = null, previewPath = "", dirty = false, running = false, connected = false, busy = false;
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Richiesta non riuscita.");
+      return data;
+    }
+    async function browse(path) {
+      try {
+        const data = await request("/api/browse?path=" + encodeURIComponent(path));
+        current = data.path;
+        $("current").textContent = current;
+        $("up").disabled = current === "/data";
+        $("browse-error").textContent = "";
+        $("entries").replaceChildren();
+        for (const entry of data.entries) {
+          if (!entry.directory && mode !== "input") continue;
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = (entry.directory ? "📁 " : "📄 ") + entry.name;
+          button.addEventListener("click", () => {
+            if (entry.directory) browse(entry.path);
+            else {
+              if (dirty && !confirm("Ci sono modifiche non salvate. Scartarle?")) return;
+              dirty = false;
+              $("input").value = entry.path;
+              $("browser").close();
+              loadInput();
+            }
+          });
+          $("entries").append(button);
+        }
+      } catch (error) { $("browse-error").textContent = error.message; }
+    }
+    function openBrowser(selectedMode) {
+      mode = selectedMode;
+      $("browser-title").textContent = mode === "input" ? "Seleziona il file CSV" : "Seleziona la cartella di output";
+      $("select-dir").hidden = mode !== "output";
+      $("browser").showModal();
+      browse("/data");
+    }
+    $("browse-input").onclick = () => openBrowser("input");
+    $("browse-output").onclick = () => openBrowser("output");
+    $("close").onclick = () => $("browser").close();
+    $("up").onclick = () => browse(current.substring(0, current.lastIndexOf("/")) || "/data");
+    $("select-dir").onclick = () => { $("output").value = current; $("browser").close(); };
+    function refreshButtons() {
+      const currentPreview = preview && previewPath === $("input").value;
+      $("run").disabled = !connected || busy || running || !currentPreview || dirty || preview.errors.length > 0;
+      $("save-input").disabled = !connected || busy || running || !currentPreview || !$("edit").checked || !dirty;
+      for (const id of ["input", "browse-input", "load-input", "edit", "discard-input"]) $(id).disabled = busy;
+      for (const input of $("input-table").querySelectorAll("textarea")) input.readOnly = !$("edit").checked || busy;
+    }
+    function renderPreview(data) {
+      preview = data;
+      dirty = false;
+      $("preview").hidden = false;
+      const table = $("input-table");
+      table.replaceChildren();
+      const head = table.createTHead().insertRow();
+      for (const header of data.headers) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = header;
+        head.append(th);
+      }
+      const body = table.createTBody();
+      for (const [rowIndex, row] of data.rows.entries()) {
+        const tr = body.insertRow();
+        for (const [colIndex, value] of row.entries()) {
+          const input = document.createElement("textarea");
+          input.rows = 1;
+          if (data.headers[colIndex] === "dur" || data.headers[colIndex] === "lag") {
+            input.classList.add(data.headers[colIndex]);
+          }
+          input.value = value;
+          input.readOnly = !$("edit").checked;
+          input.setAttribute("aria-label", `${data.headers[colIndex]}, riga ${rowIndex + 2}`);
+          input.addEventListener("input", () => {
+            dirty = true;
+            $("validation").textContent = "Modifiche non salvate: salva e valida prima di avviare.";
+            refreshButtons();
+          });
+          tr.insertCell().append(input);
+        }
+      }
+      $("validation").textContent = data.errors.length ? data.errors.join("\n") : "CSV valido.";
+      refreshButtons();
+    }
+    async function loadInput() {
+      if (dirty && !confirm("Ci sono modifiche non salvate. Scartarle?")) return;
+      const path = $("input").value;
+      if (!path) { $("error").textContent = "Seleziona un file CSV."; return; }
+      $("error").textContent = "";
+      busy = true;
+      refreshButtons();
+      try {
+        const data = await request("/api/input?path=" + encodeURIComponent(path));
+        if ($("input").value !== path) return;
+        previewPath = path;
+        renderPreview(data);
+      } catch (error) {
+        preview = null;
+        dirty = false;
+        $("preview").hidden = true;
+        $("error").textContent = error.message;
+      } finally { busy = false; refreshButtons(); }
+    }
+    $("load-input").onclick = loadInput;
+    $("discard-input").onclick = loadInput;
+    $("input").addEventListener("input", refreshButtons);
+    $("edit").onchange = refreshButtons;
+    $("save-input").onclick = async () => {
+      $("error").textContent = "";
+      const rows = Array.from($("input-table").tBodies[0].rows, row =>
+        Array.from(row.querySelectorAll("textarea"), input => input.value));
+      busy = true;
+      refreshButtons();
+      try {
+        const data = await request("/api/input", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Requested-With": "verifica-eventi"},
+          body: JSON.stringify({input: previewPath, version: preview.version, rows})
+        });
+        renderPreview(data);
+      } catch (error) { $("validation").textContent = error.message; }
+      finally { busy = false; refreshButtons(); }
+    };
+    $("form").onsubmit = async event => {
+      event.preventDefault();
+      $("error").textContent = "";
+      busy = true;
+      refreshButtons();
+      try {
+        await request("/api/run", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Requested-With": "verifica-eventi"},
+          body: JSON.stringify({input: $("input").value, output: $("output").value, start_page: Number($("page").value), version: preview.version})
+        });
+        await updateStatus();
+      } catch (error) { $("error").textContent = error.message; await updateStatus(); }
+      finally { busy = false; refreshButtons(); }
+    };
+    async function updateStatus() {
+      try {
+        const data = await request("/api/status");
+        connected = true;
+        running = data.status === "running";
+        const labels = {idle: "Pronto.", running: "Elaborazione in corso…", success: "Elaborazione terminata.", failed: "Elaborazione non riuscita. Controlla il registro."};
+        $("status").textContent = labels[data.status];
+        refreshButtons();
+        $("log").hidden = !data.log;
+        $("log").textContent = data.log;
+      } catch (error) {
+        $("status").textContent = "Connessione al servizio non disponibile: " + error.message;
+        connected = false;
+        refreshButtons();
+      }
+    }
+    updateStatus();
+    setInterval(updateStatus, 2000);
+  </script>
+</body>
+</html>
