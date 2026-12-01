@@ -1,3 +1,4 @@
+import csv
 import http.client
 import json
 import os
@@ -12,6 +13,19 @@ from urllib.parse import quote
 
 from PyPDF2 import PdfReader
 import web_app
+
+
+ARPA_PROFILE = {
+    "delimiter": ";",
+    "skiprows": 7,
+    "has_header": False,
+    "timestamp_column": 0,
+    "date_column": None,
+    "time_column": None,
+    "value_column": 1,
+    "decimal": ",",
+    "timestamp_format": "%d/%m/%Y %H:%M:%S",
+}
 
 
 class WebIntegrationTests(unittest.TestCase):
@@ -39,10 +53,13 @@ class WebIntegrationTests(unittest.TestCase):
         samples = [f"01/01/2026 00:00:{i:02d};{69 if 3 <= i <= 8 else 49}" for i in range(15)]
         arpa.write_text("\n".join(["header"] * 6 + ["time;LAeq"] + samples))
         cls.csv = cls.root / "VBS-test.csv"
-        cls.csv.write_text(
-            "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
-            "Test;100;/data/station.txt;arpa.txt;60;3;0\n"
-        )
+        with cls.csv.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(["Nome", "id", "file_staz", "file_ARPA", "thr", "dur", "lag", "file_ARPA_format"])
+            writer.writerow([
+                "Test", "100", "/data/station.txt", "arpa.txt", "60", "3", "0",
+                json.dumps(ARPA_PROFILE, separators=(",", ":")),
+            ])
 
     @classmethod
     def tearDownClass(cls):
@@ -77,6 +94,13 @@ class WebIntegrationTests(unittest.TestCase):
     def preview(self, path):
         status, data = self.request("GET", "/api/input?path=" + quote(path, safe=""))
         self.assertEqual(status, 200)
+        return data
+
+    def approve_format(self, path, version, profile=ARPA_PROFILE, row_index=0):
+        status, data = self.post("/api/arpa/approve", {
+            "input": path, "version": version, "row_index": row_index, "profile": profile
+        })
+        self.assertEqual(status, 200, data)
         return data
 
     def wait_for_job(self):
@@ -154,6 +178,62 @@ class WebIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 400)
         self.assertIn("non è valido", result["error"])
 
+    def test_arpa_preview_manual_mapping_and_saved_approval(self):
+        arpa = self.root / "custom.csv"
+        arpa.write_text(
+            "exported metadata\nDate,Clock,Level\n04.14.2026,12:11:06,56.2\n04.14.2026,12:11:07,57.0\n"
+        )
+        config = self.root / "VBS-custom.csv"
+        config.write_text(
+            "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
+            "Custom;100;/data/station.txt;/data/custom.csv;60;3;0\n"
+        )
+        input_path = str(self.host_root / config.name)
+        version = self.preview(input_path)["version"]
+
+        status, detected = self.post("/api/arpa/preview", {"path": "/data/custom.csv"})
+        self.assertEqual(status, 200)
+        self.assertFalse(detected["recognized"])
+        self.assertIn("Date,Clock,Level", detected["raw_preview"])
+
+        profile = {
+            "delimiter": ",",
+            "skiprows": 1,
+            "has_header": True,
+            "timestamp_column": None,
+            "date_column": 0,
+            "time_column": 1,
+            "value_column": 2,
+            "decimal": ".",
+            "timestamp_format": "%m.%d.%Y %H:%M:%S",
+        }
+        status, preview = self.post("/api/arpa/preview", {
+            "path": "/data/custom.csv", "profile": profile
+        })
+        self.assertEqual(status, 200)
+        self.assertTrue(preview["recognized"], preview["message"])
+        self.assertEqual(preview["sample"][0], {"Time": "14/04/2026 12:11:06", "LAeq": 56.2})
+
+        saved = self.approve_format(input_path, version, profile)
+        self.assertEqual(saved["arpa_formats_pending"], [])
+        self.assertIn("file_ARPA_format", saved["headers"])
+        self.assertEqual(json.loads(saved["rows"][0][-1]), profile)
+
+    def test_run_requires_approved_arpa_format(self):
+        config = self.root / "VBS-unapproved.csv"
+        config.write_text(
+            "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
+            "Test;101;/data/station.txt;arpa.txt;60;3;0\n"
+        )
+        input_path = str(self.host_root / config.name)
+        data = self.preview(input_path)
+        self.assertEqual(data["arpa_formats_pending"], [0])
+        status, result = self.submit({
+            "input": input_path, "output": "/out", "start_page": 10, "version": data["version"]
+        })
+        self.assertEqual(status, 400)
+        self.assertIn("Approva il formato ARPA", result["error"])
+
     def test_full_workflow_and_repeat(self):
         output = self.root / "output"
         output.mkdir(exist_ok=True)
@@ -206,8 +286,13 @@ class WebIntegrationTests(unittest.TestCase):
         broken_arpa = self.root / "broken.txt"
         broken_arpa.write_text("dati incompleti\n")
         bad = self.root / "VBS-bad.csv"
-        bad.write_text("Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
-                       "Test;100;/data/station.txt;/data/broken.txt;60;3;0\n")
+        with bad.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(["Nome", "id", "file_staz", "file_ARPA", "thr", "dur", "lag", "file_ARPA_format"])
+            writer.writerow([
+                "Test", "100", "/data/station.txt", "/data/broken.txt", "60", "3", "0",
+                json.dumps(ARPA_PROFILE, separators=(",", ":")),
+            ])
         version = self.preview("/data/VBS-bad.csv")["version"]
         status, _ = self.submit({"input": "/VBS-bad.csv", "output": "/failed", "start_page": 10, "version": version})
         self.assertEqual(status, 202)
@@ -251,8 +336,9 @@ class WebIntegrationTests(unittest.TestCase):
         )
         data = self.preview(str(self.host_root / path.name))
         self.assertEqual(data["errors"], [])
+        approved = self.approve_format(str(self.host_root / path.name), data["version"])
         status, _ = self.submit({"input": str(self.host_root / path.name), "output": str(self.host_root / "windows-out"),
-                                 "start_page": 10, "version": data["version"]})
+                                 "start_page": 10, "version": approved["version"]})
         self.assertEqual(status, 202)
         result = self.wait_for_job()
         self.assertEqual(result["status"], "success", result["log"])

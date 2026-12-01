@@ -62,7 +62,7 @@ docker compose up --build -d
 
 Nella pagina selezionare il CSV con **Sfoglia**, oppure inserirne il percorso sotto `HOST_DATA_DIR` e premere **Carica e valida**. L'anteprima mostra tutte le colonne e gli eventuali errori. Per modificare i valori, spuntare **Modifica**, cambiare le celle e scegliere **Salva modifiche**: il CSV originale viene sovrascritto solo dopo una validazione riuscita. **Annulla modifiche / ricarica** ripristina i dati presenti sul disco. Se il file viene modificato esternamente, occorre ricaricarlo prima di salvare o avviare.
 
-La validazione controlla intestazioni, valori richiesti e numerici, ID duplicati, esistenza dei file di misura e codice aeroporto nel percorso. Non verifica il formato interno o il contenuto delle misure: eventuali errori di lettura restano visibili nel registro durante l'elaborazione. Il CSV deve essere UTF-8 e non superare 2 MB; il salvataggio mantiene le colonne aggiuntive, ma riscrive il CSV e non crea una copia di backup.
+La validazione controlla intestazioni, valori richiesti e numerici, ID duplicati, esistenza dei file di misura e codice aeroporto nel percorso. L'avvio richiede inoltre che la mappatura di ogni `file_ARPA` sia stata provata e approvata nell'anteprima, senza modifiche CSV non salvate. La scelta viene salvata nella colonna opzionale `file_ARPA_format` del CSV; i file di misura originali non vengono modificati. Il CSV deve essere UTF-8 e non superare 2 MB; il salvataggio mantiene le colonne aggiuntive, ma riscrive il CSV e non crea una copia di backup.
 
 Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il percorso (per esempio `E:\Checklist\VBS-1-2026\output`); può anche essere nuova. Impostare la prima pagina del PDF unito, predefinita a 10, e avviare l'elaborazione. L'avvio richiede un CSV valido e senza modifiche non salvate. Stato e registro sono visualizzati nella pagina; è consentita una sola elaborazione alla volta.
 
@@ -110,8 +110,8 @@ Il file di configurazione è un CSV delimitato da punto e virgola, con intestazi
 | --- | --- |
 | `Nome` | Nome descrittivo della stazione, usato nel titolo del grafico. |
 | `id` | Identificativo numerico della stazione, usato nei nomi dei file generati. |
-| `file_staz` | Percorso del file della stazione in formato HIS/testo supportato. |
-| `file_ARPA` | Percorso del file di misura ARPA in uno dei formati testo supportati. |
+| `file_staz` | Percorso del file della stazione esportato da TranslateHis. |
+| `file_ARPA` | Percorso del file di misura ARPA testuale, delimitato e mappabile nell'anteprima. |
 | `thr` | Soglia acustica per l'individuazione degli eventi. |
 | `dur` | Durata minima dell'evento, espressa in campioni (i dati sono elaborati al secondo). |
 | `lag` | Sfasamento in secondi applicato ai timestamp ARPA solo se il valore assoluto è maggiore di 3. |
@@ -125,7 +125,9 @@ Arsago Cimitero;10;Dati_SEA/1009122024.his.txt;Dati_ARPA/Arsago_2024.txt;62;17;0
 
 Tutte le colonne sono richieste dal programma e ogni riga deve avere valori validi, incluso `lag`. Se un file non è leggibile, la relativa stazione può essere saltata. Nell'interfaccia web, tutti i file di misura nel CSV devono trovarsi sotto `HOST_DATA_DIR`; sono accettati percorsi assoluti dell'host, relativi a tale cartella e i percorsi `/data/...` dei CSV esistenti. L'anteprima li mostra come percorsi dell'host senza riscrivere quelli non modificati. I percorsi indicano il computer che ospita il servizio, non necessariamente il dispositivo che apre la pagina. Nella CLI i percorsi relativi sono risolti rispetto alla cartella di lavoro da cui si avvia il comando.
 
-Il lettore HIS ricava la data dalla settima riga e legge i dati dopo le prime 16 righe. Per i file ARPA sono riconosciuti due layout: dati separati da `;` dopo 7 righe d'intestazione oppure dati separati da tabulazione dopo 10 righe. I numeri decimali con virgola sono supportati. In entrambi i file i campioni devono essere allineabili per data e ora.
+I file della stazione vanno usati esattamente come escono da TranslateHis: esportazione CSV con intestazioni, senza rimuovere colonne o righe e senza modificarne il contenuto. Il programma legge le colonne `Date`, `Time` e `LAeq`, combinando data e ora per ottenere il timestamp; gli altri campi esportati vengono ignorati. Restano supportati anche i file HIS/testo precedenti, con data nella settima riga e campioni dopo le prime 16 righe.
+
+Per ogni `file_ARPA`, la sezione **Anteprima importazione file_ARPA** mostra le righe originali e un campione convertito. Il riconoscimento automatico propone una mappatura; se non basta, selezionare separatore (`;`, `,`, tabulazione o `|`), righe iniziali da saltare, intestazione, colonne di timestamp/data/ora e LAeq, separatore decimale e formato data/ora. **Prova mappatura** mostra il risultato; **Approva e salva configurazione** verifica tutto il file e registra la scelta in `file_ARPA_format`. L'elaborazione è abilitata solo dopo l'approvazione di tutte le righe. Sono quindi importabili i formati testuali delimitati che l'utente riesce a mappare; file binari o righe che non corrispondono alla mappatura non vengono approvati e la preview mostra il motivo. In entrambi i file i campioni devono essere allineabili per data e ora.
 
 ### Codice aeroporto e ordine del report
 

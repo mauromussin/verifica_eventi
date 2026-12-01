@@ -56,6 +56,16 @@
     td textarea[readonly] { border-color: transparent; background: #f7f9fa; }
     .validation-errors { color: #a22323; white-space: pre-wrap; }
     .check-label { display: flex; align-items: center; gap: .5rem; }
+    select { box-sizing: border-box; border: 1px solid #9aabba; border-radius: 4px; padding: .55rem; font: inherit; max-width: 100%; }
+    .arpa-import { border-top: 1px solid #d6e0e8; margin-top: 1.5rem; padding-top: 1rem; }
+    .arpa-import h3 { margin: 0 0 .5rem; }
+    .arpa-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .5rem 1rem; }
+    .arpa-grid label { margin: .4rem 0; }
+    .arpa-grid input, .arpa-grid select { width: 100%; }
+    #arpa-message { white-space: pre-wrap; }
+    #arpa-message.error { color: #a22323; }
+    #arpa-raw { max-height: 12rem; }
+    #arpa-sample { max-height: 18rem; }
   </style>
 </head>
 <body>
@@ -74,6 +84,37 @@
           <div class="table-wrap"><table id="input-table"></table></div>
           <p id="validation" class="validation-errors" role="status"></p>
           <div class="actions"><button type="button" id="save-input" disabled>Salva modifiche</button><button type="button" id="discard-input">Annulla modifiche / ricarica</button></div>
+          <section class="arpa-import" id="arpa-import" hidden aria-labelledby="arpa-title">
+            <h3 id="arpa-title">Anteprima importazione file_ARPA</h3>
+            <p>Seleziona una riga, verifica il campione e approva la mappatura. La configurazione approvata viene salvata nel CSV.</p>
+            <label for="arpa-row">Stazione / file ARPA</label>
+            <div class="field"><select id="arpa-row"></select><button type="button" id="arpa-load">Anteprima file</button></div>
+            <div id="arpa-panel" hidden>
+              <p id="arpa-message" role="status"></p>
+              <details><summary>Righe originali del file</summary><pre id="arpa-raw"></pre></details>
+              <div class="arpa-grid">
+                <div><label for="arpa-delimiter">Separatore</label><select id="arpa-delimiter">
+                  <option value=";">Punto e virgola (;)</option><option value=",">Virgola (,)</option>
+                  <option value="&#9;">Tabulazione</option><option value="|">Pipe (|)</option>
+                </select></div>
+                <div><label for="arpa-skiprows">Righe iniziali da saltare</label><input id="arpa-skiprows" type="number" min="0" max="100000" step="1" value="0"></div>
+                <label class="check-label"><input id="arpa-header" type="checkbox"> La prima riga dopo l'intestazione contiene i nomi delle colonne</label>
+                <div><label for="arpa-timestamp-column">Colonna data e ora (indice da 0)</label><input id="arpa-timestamp-column" type="number" min="0" step="1" value="0"></div>
+                <div><label for="arpa-date-column">Oppure colonna data</label><input id="arpa-date-column" type="number" min="0" step="1"></div>
+                <div><label for="arpa-time-column">e colonna ora</label><input id="arpa-time-column" type="number" min="0" step="1"></div>
+                <div><label for="arpa-value-column">Colonna LAeq</label><input id="arpa-value-column" type="number" min="0" step="1" value="1"></div>
+                <div><label for="arpa-decimal">Separatore decimale</label><select id="arpa-decimal">
+                  <option value="auto">Rileva automaticamente</option><option value=".">Punto (.)</option><option value=",">Virgola (,)</option>
+                </select></div>
+                <div><label for="arpa-time-format">Formato data/ora (strftime o auto)</label><input id="arpa-time-format" value="auto" placeholder="%d/%m/%Y %H:%M:%S"></div>
+              </div>
+              <div class="actions">
+                <button type="button" id="arpa-test">Prova mappatura</button>
+                <button type="button" id="arpa-approve" disabled>Approva e salva configurazione</button>
+              </div>
+              <div class="table-wrap"><table id="arpa-sample"></table></div>
+            </div>
+          </section>
         </div>
         <label for="output">Cartella di output</label>
         <div class="field"><input id="output" required><button type="button" id="browse-output">Sfoglia</button></div>
@@ -106,6 +147,7 @@
     const $ = id => document.getElementById(id);
     let mode = "input", current = "", currentParent = null;
     let preview = null, previewPath = "", dirty = false, running = false, connected = false, busy = false;
+    let arpaRecognized = false, arpaMappingDirty = false;
     let graphSignature = "";
     async function request(url, options) {
       const response = await fetch(url, options);
@@ -155,14 +197,147 @@
     $("select-dir").onclick = () => { $("output").value = current; $("browser").close(); };
     function refreshButtons() {
       const currentPreview = preview && previewPath === $("input").value;
-      $("run").disabled = !connected || busy || running || !currentPreview || dirty || preview.errors.length > 0;
+      const pendingFormats = preview ? (preview.arpa_formats_pending || []).length : 0;
+      $("run").disabled = !connected || busy || running || !currentPreview || dirty || arpaMappingDirty
+        || preview.errors.length > 0 || pendingFormats > 0;
       $("save-input").disabled = !connected || busy || running || !currentPreview || !$("edit").checked || !dirty;
       for (const id of ["input", "browse-input", "load-input", "edit", "discard-input"]) $(id).disabled = busy;
-      for (const input of $("input-table").querySelectorAll("textarea")) input.readOnly = !$("edit").checked || busy;
+      for (const input of $("input-table").querySelectorAll("textarea")) {
+        input.readOnly = input.dataset.internal === "true" || !$("edit").checked || busy;
+      }
+      for (const id of ["arpa-row", "arpa-load", "arpa-test", "arpa-approve"]) $(id).disabled = busy || running;
+      $("arpa-approve").disabled = busy || running || dirty || !arpaRecognized;
+    }
+    function currentArpaRow() {
+      const rowIndex = Number($("arpa-row").value);
+      const row = $("input-table").tBodies[0]?.rows[rowIndex];
+      if (!Number.isInteger(rowIndex) || !row) return null;
+      const cells = Array.from(row.querySelectorAll("textarea"));
+      const fileIndex = preview.headers.indexOf("file_ARPA");
+      const formatIndex = preview.headers.indexOf("file_ARPA_format");
+      let profile = null;
+      if (formatIndex >= 0 && cells[formatIndex].dataset.rawValue) {
+        try { profile = JSON.parse(cells[formatIndex].dataset.rawValue); } catch { profile = null; }
+      }
+      return {rowIndex, path: cells[fileIndex].value, profile};
+    }
+    function currentArpaProfile() {
+      const index = id => {
+        const value = $(id).value.trim();
+        return value === "" ? null : Number(value);
+      };
+      return {
+        delimiter: $("arpa-delimiter").value,
+        skiprows: Number($("arpa-skiprows").value),
+        has_header: $("arpa-header").checked,
+        timestamp_column: index("arpa-timestamp-column"),
+        date_column: index("arpa-date-column"),
+        time_column: index("arpa-time-column"),
+        value_column: index("arpa-value-column"),
+        decimal: $("arpa-decimal").value,
+        timestamp_format: $("arpa-time-format").value.trim() || "auto"
+      };
+    }
+    function renderArpaSample(rows) {
+      const table = $("arpa-sample");
+      table.replaceChildren();
+      if (!rows.length) return;
+      const head = table.createTHead().insertRow();
+      for (const header of ["Timestamp", "LAeq"]) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        th.textContent = header;
+        head.append(th);
+      }
+      const body = table.createTBody();
+      for (const sample of rows) {
+        const row = body.insertRow();
+        row.insertCell().textContent = sample.Time;
+        row.insertCell().textContent = sample.LAeq;
+      }
+    }
+    function setArpaProfile(profile) {
+      $("arpa-delimiter").value = profile.delimiter;
+      $("arpa-skiprows").value = profile.skiprows;
+      $("arpa-header").checked = profile.has_header;
+      $("arpa-timestamp-column").value = profile.timestamp_column ?? "";
+      $("arpa-date-column").value = profile.date_column ?? "";
+      $("arpa-time-column").value = profile.time_column ?? "";
+      $("arpa-value-column").value = profile.value_column ?? "";
+      $("arpa-decimal").value = profile.decimal || "auto";
+      $("arpa-time-format").value = profile.timestamp_format || "auto";
+    }
+    async function requestArpaPreview(profile) {
+      const selected = currentArpaRow();
+      if (!selected || !selected.path) {
+        $("arpa-message").textContent = "La riga selezionata non contiene un percorso file_ARPA.";
+        $("arpa-message").classList.add("error");
+        return;
+      }
+      $("arpa-panel").hidden = false;
+      $("arpa-message").classList.remove("error");
+      $("arpa-message").textContent = "Lettura del file in corso…";
+      arpaRecognized = false;
+      renderArpaSample([]);
+      busy = true;
+      refreshButtons();
+      try {
+        const data = await request("api/arpa/preview", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Requested-With": "verifica-eventi"},
+          body: JSON.stringify({path: selected.path, profile})
+        });
+        setArpaProfile(data.profile);
+        $("arpa-raw").textContent = data.raw_preview.join("\n");
+        $("arpa-message").textContent = data.message;
+        $("arpa-message").classList.toggle("error", !data.recognized);
+        renderArpaSample(data.sample);
+        arpaRecognized = data.recognized;
+        arpaMappingDirty = false;
+      } catch (error) {
+        $("arpa-message").textContent = error.message;
+        $("arpa-message").classList.add("error");
+      } finally { busy = false; refreshButtons(); }
+    }
+    async function loadArpaPreview() {
+      const selected = currentArpaRow();
+      if (!selected) return;
+      await requestArpaPreview(selected.profile);
+    }
+    async function testArpaProfile() {
+      arpaMappingDirty = true;
+      await requestArpaPreview(currentArpaProfile());
+      arpaMappingDirty = true;
+      refreshButtons();
+    }
+    async function approveArpaFormat() {
+      const selected = currentArpaRow();
+      if (!selected || !arpaRecognized || dirty) return;
+      $("arpa-message").classList.remove("error");
+      $("arpa-message").textContent = "Verifica dell'intero file e salvataggio della mappatura…";
+      busy = true;
+      refreshButtons();
+      try {
+        const data = await request("api/arpa/approve", {
+          method: "POST",
+          headers: {"Content-Type": "application/json", "X-Requested-With": "verifica-eventi"},
+          body: JSON.stringify({
+            input: previewPath, version: preview.version, row_index: selected.rowIndex,
+            profile: currentArpaProfile()
+          })
+        });
+        renderPreview(data);
+        $("arpa-row").value = String(selected.rowIndex);
+        await loadArpaPreview();
+      } catch (error) {
+        $("arpa-message").textContent = error.message;
+        $("arpa-message").classList.add("error");
+      } finally { busy = false; refreshButtons(); }
     }
     function renderPreview(data) {
       preview = data;
       dirty = false;
+      arpaMappingDirty = false;
       $("preview").hidden = false;
       const table = $("input-table");
       table.replaceChildren();
@@ -170,7 +345,7 @@
       for (const header of data.headers) {
         const th = document.createElement("th");
         th.scope = "col";
-        th.textContent = header;
+        th.textContent = header === "file_ARPA_format" ? "Formato ARPA approvato" : header;
         if (["id", "thr", "dur", "lag"].includes(header)) th.classList.add("column-compact");
         if (["Nome", "file_staz", "file_ARPA"].includes(header)) th.classList.add("column-wide");
         head.append(th);
@@ -181,8 +356,11 @@
         for (const [colIndex, value] of row.entries()) {
           const input = document.createElement("textarea");
           input.rows = 1;
-          input.value = value;
-          input.readOnly = !$("edit").checked;
+          const internal = data.headers[colIndex] === "file_ARPA_format";
+          input.value = internal ? (value ? "Configurato" : "Da approvare") : value;
+          input.dataset.rawValue = value;
+          input.dataset.internal = String(internal);
+          input.readOnly = internal || !$("edit").checked;
           input.setAttribute("aria-label", `${data.headers[colIndex]}, riga ${rowIndex + 2}`);
           const cell = tr.insertCell();
           const header = data.headers[colIndex];
@@ -190,10 +368,19 @@
           if (["Nome", "file_staz", "file_ARPA"].includes(header)) cell.classList.add("column-wide");
           const editor = document.createElement("div");
           editor.className = "cell-editor";
-          editor.dataset.value = value;
+          editor.dataset.value = input.value;
           input.addEventListener("input", () => {
             editor.dataset.value = input.value;
             dirty = true;
+            if (data.headers[colIndex] === "file_ARPA") {
+              const formatIndex = data.headers.indexOf("file_ARPA_format");
+              if (formatIndex >= 0) {
+                const formatInput = tr.cells[formatIndex].querySelector("textarea");
+                formatInput.dataset.rawValue = "";
+                formatInput.value = "Da approvare";
+                formatInput.parentElement.dataset.value = formatInput.value;
+              }
+            }
             $("validation").textContent = "Modifiche non salvate: salva e valida prima di avviare.";
             refreshButtons();
           });
@@ -201,7 +388,25 @@
           cell.append(editor);
         }
       }
-      $("validation").textContent = data.errors.length ? data.errors.join("\n") : "CSV valido.";
+      const pending = data.arpa_formats_pending || [];
+      const validationMessages = data.errors.slice();
+      if (pending.length) validationMessages.push(`Formato ARPA da approvare per ${pending.length} riga/e.`);
+      $("validation").textContent = validationMessages.length ? validationMessages.join("\n") : "CSV valido e formati ARPA approvati.";
+      const fileIndex = data.headers.indexOf("file_ARPA");
+      $("arpa-import").hidden = fileIndex < 0 || !data.rows.length;
+      $("arpa-row").replaceChildren();
+      if (fileIndex >= 0) {
+        const nameIndex = data.headers.indexOf("Nome");
+        const idIndex = data.headers.indexOf("id");
+        data.rows.forEach((row, rowIndex) => {
+          const option = document.createElement("option");
+          option.value = rowIndex;
+          option.textContent = `${nameIndex >= 0 ? row[nameIndex] : `Riga ${rowIndex + 2}`}${idIndex >= 0 ? ` (${row[idIndex]})` : ""} — ${row[fileIndex]}`;
+          $("arpa-row").append(option);
+        });
+      }
+      $("arpa-panel").hidden = true;
+      arpaRecognized = false;
       refreshButtons();
     }
     async function loadInput() {
@@ -225,12 +430,31 @@
     }
     $("load-input").onclick = loadInput;
     $("discard-input").onclick = loadInput;
+    $("arpa-load").onclick = loadArpaPreview;
+    $("arpa-row").onchange = () => {
+      arpaRecognized = false;
+      arpaMappingDirty = false;
+      $("arpa-panel").hidden = true;
+      refreshButtons();
+    };
+    $("arpa-test").onclick = testArpaProfile;
+    $("arpa-approve").onclick = approveArpaFormat;
+    for (const id of ["arpa-delimiter", "arpa-skiprows", "arpa-header", "arpa-timestamp-column",
+      "arpa-date-column", "arpa-time-column", "arpa-value-column", "arpa-decimal", "arpa-time-format"]) {
+      $(id).addEventListener("input", () => {
+        arpaRecognized = false;
+        arpaMappingDirty = true;
+        $("arpa-message").textContent = "Mappatura modificata: prova di nuovo prima di approvarla.";
+        refreshButtons();
+      });
+    }
     $("input").addEventListener("input", refreshButtons);
     $("edit").onchange = refreshButtons;
     $("save-input").onclick = async () => {
       $("error").textContent = "";
       const rows = Array.from($("input-table").tBodies[0].rows, row =>
-        Array.from(row.querySelectorAll("textarea"), input => input.value));
+        Array.from(row.querySelectorAll("textarea"), input =>
+          input.dataset.internal === "true" ? input.dataset.rawValue : input.value));
       busy = true;
       refreshButtons();
       try {

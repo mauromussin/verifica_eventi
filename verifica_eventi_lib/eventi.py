@@ -7,6 +7,7 @@ Created on Tue Mar 11 14:12:03 2025
 
 import os
 import math
+import json
 import pandas as pd
 import numpy as np
 from datetime import datetime
@@ -17,6 +18,7 @@ from scipy.signal import fftconvolve
 import plotly.graph_objects as go
 import dtaidistance
 import plotly.io as pio
+from verifica_eventi_lib.arpa_import import detect_arpa_format, parse_arpa_file
 
 print(pio.renderers.default)
 def plot_merged_df_plotly(merged_df, output_file=None, y_min=35, y_max=90, soglia=None, Nome=None):
@@ -296,9 +298,27 @@ def identify_and_calculate_events(df, threshold, duration):
     return results_df
 
 def read_file_his(file_path):
-    # Read the file into a DataFrame, skipping the first 18 rows
-    # No CSV flag on TranslateHis.exe
     try:
+        translated_df = pd.read_csv(file_path, encoding='latin1')
+        translated_columns = {
+            str(column).strip().casefold(): column for column in translated_df.columns
+        }
+        if all(column in translated_columns for column in ('date', 'time', 'laeq')):
+            date_time = (
+                translated_df[translated_columns['date']].astype(str).str.strip()
+                + ' '
+                + translated_df[translated_columns['time']].astype(str).str.strip()
+            )
+            timestamps = pd.to_datetime(date_time, format='%d/%m/%Y %H:%M:%S')
+            laeq = pd.to_numeric(
+                translated_df[translated_columns['laeq']].astype(str).str.strip().str.replace(',', '.', regex=False),
+                errors='coerce',
+            )
+            return pd.DataFrame({
+                'Time': timestamps.dt.strftime('%d/%m/%Y %H:%M:%S'),
+                'LAeq': laeq,
+            })
+
         with open(file_path, 'r', encoding='latin1') as f:
             lines = f.readlines()
 
@@ -331,32 +351,19 @@ def read_file_his(file_path):
         return None
 
 # funzione che legge sia NNW che dBTrait
-def read_and_process_file(file_path):
+def read_and_process_file(file_path, format_profile=None):
     try:
-       with open(file_path, 'r') as f:
-           lines = f.readlines()
-
-       # Verifica il formato del file
-       if ';' in lines[6]:  # Riga 7
-           df = pd.read_csv(file_path, skiprows=7, engine='python', delimiter=';', decimal=',', names=['Time', 'LAeq'])
-       elif '\t' in lines[9]:  # Riga 10
-           df = pd.read_csv(file_path, skiprows=10, engine='python', delimiter='\t', decimal=',', names=['Time', 'LAeq'])
-       else:
-           print(f'Errore di lettura in {file_path}: formato non riconosciuto')
-           return None
-
-       # Conversione della colonna 'LAeq' in float
-       df['LAeq'] = df['LAeq'].astype(str).str.replace(',', '.').astype(float)
-
-       return df
-
+        profile = detect_arpa_format(file_path) if format_profile is None else format_profile
+        if profile is None:
+            raise ValueError("formato non riconosciuto; configurare e approvare la mappatura ARPA")
+        return parse_arpa_file(file_path, profile)
     except FileNotFoundError:
-       print(f'Errore di lettura in {file_path}: file non trovato')
-       return None
+        print(f'Errore di lettura in {file_path}: file non trovato')
+        return None
     except Exception as e:
-       print(f'Errore di lettura in {file_path}: {e}')
-       return None
-    
+        print(f'Errore di lettura in {file_path}: {e}')
+        return None
+
 def merge_dataframes(df_staz, df_ARPA):
     # Filter df_staz to keep only rows with times that exist in df_ARPA
     filtered_df_staz = df_staz[df_staz['Time'].isin(df_ARPA['Time'])]
@@ -470,10 +477,14 @@ def process_and_merge_files(input_file_path, output_dir):
             staz=row['id']
             Nome_stazione=row['Nome']
             lag=int(row['lag'])
+            format_value = row.get('file_ARPA_format')
+            format_profile = None
+            if pd.notna(format_value) and str(format_value).strip():
+                format_profile = json.loads(str(format_value))
             print(f'Elaborazione dei file stazione:{file_staz_path} ARPA {file_arpa_path}')
             # Leggi i file con le funzioni specificate
             df_staz = read_file_his(file_staz_path)
-            df_arpa = read_and_process_file(file_arpa_path)
+            df_arpa = read_and_process_file(file_arpa_path, format_profile)
 
             # Verifica se la lettura dei file ha avuto successo
             if df_staz is None or df_arpa is None:

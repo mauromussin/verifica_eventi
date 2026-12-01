@@ -114,6 +114,12 @@ def validate_input(path, headers, rows):
         for field in REQUIRED_COLUMNS:
             if not values[field].strip():
                 errors.append(f"Riga {number}: {field} è obbligatorio.")
+        if values.get("file_ARPA_format", "").strip():
+            try:
+                from verifica_eventi_lib.arpa_import import validate_arpa_profile
+                validate_arpa_profile(json.loads(values["file_ARPA_format"]))
+            except (json.JSONDecodeError, ValueError):
+                errors.append(f"Riga {number}: file_ARPA_format non contiene una mappatura valida.")
         if values["id"].strip():
             try:
                 station_id = int(values["id"])
@@ -152,9 +158,35 @@ def validate_input(path, headers, rows):
 
 def input_preview(path):
     content, headers, rows = read_input(path)
+    format_index = headers.index("file_ARPA_format") if "file_ARPA_format" in headers else None
+    pending_formats = [
+        index for index, row in enumerate(rows)
+        if format_index is None or not row[format_index].strip()
+    ]
     return {"headers": headers, "rows": display_rows(headers, rows),
             "version": hashlib.sha256(content).hexdigest(),
-            "errors": validate_input(path, headers, rows)}
+            "errors": validate_input(path, headers, rows),
+            "arpa_formats_pending": pending_formats}
+
+
+def write_input(path, original_content, headers, rows):
+    buffer = io.StringIO(newline="")
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n" if b"\r\n" in original_content else "\n")
+    writer.writerow(headers)
+    writer.writerows(rows)
+    updated = buffer.getvalue().encode("utf-8-sig" if original_content.startswith(b"\xef\xbb\xbf") else "utf-8")
+    if len(updated) > MAX_CSV_BYTES:
+        raise ValueError("Il CSV modificato supera la dimensione massima di 2 MB.")
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".verifica-csv-", delete=False) as file:
+            temp_path = Path(file.name)
+            file.write(updated)
+        os.chmod(temp_path, path.stat().st_mode)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink()
 
 
 def save_input(path, version, rows):
@@ -171,9 +203,6 @@ def save_input(path, version, rows):
         errors = validate_input(path, headers, rows)
         if errors:
             raise ValueError("\n".join(errors))
-        buffer = io.StringIO(newline="")
-        writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n" if b"\r\n" in content else "\n")
-        writer.writerow(headers)
         displayed_originals = display_rows(headers, original_rows)
         path_indices = [headers.index(name) for name in ("file_staz", "file_ARPA") if name in headers]
         saved_rows = [row.copy() for row in rows]
@@ -181,20 +210,37 @@ def save_input(path, version, rows):
             for index in path_indices:
                 if row[index] == displayed[index]:
                     row[index] = original[index]
-        writer.writerows(saved_rows)
-        updated = buffer.getvalue().encode("utf-8-sig" if content.startswith(b"\xef\xbb\xbf") else "utf-8")
-        if len(updated) > MAX_CSV_BYTES:
-            raise ValueError("Il CSV modificato supera la dimensione massima di 2 MB.")
-        temp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".verifica-csv-", delete=False) as file:
-                temp_path = Path(file.name)
-                file.write(updated)
-            os.chmod(temp_path, path.stat().st_mode)
-            os.replace(temp_path, path)
-        finally:
-            if temp_path is not None and temp_path.exists():
-                temp_path.unlink()
+        write_input(path, content, headers, saved_rows)
+    return input_preview(path)
+
+
+def save_arpa_format(path, version, row_index, profile):
+    from verifica_eventi_lib.arpa_import import parse_arpa_file, validate_arpa_profile
+
+    profile = validate_arpa_profile(profile)
+    with JOB.lock:
+        if JOB.state["status"] == "running":
+            raise ValueError("Non è possibile approvare un formato durante un'elaborazione.")
+        content, headers, rows = read_input(path)
+        if version != hashlib.sha256(content).hexdigest():
+            raise ValueError("Il CSV è cambiato: ricaricalo prima di approvare il formato.")
+        if type(row_index) is not int or row_index < 0 or row_index >= len(rows):
+            raise ValueError("Riga di configurazione non valida.")
+        row_values = dict(zip(headers, rows[row_index]))
+        if not row_values.get("file_ARPA", "").strip():
+            raise ValueError("La riga selezionata non contiene un file_ARPA.")
+        arpa_path = data_path(row_values["file_ARPA"])
+        if not arpa_path.is_file():
+            raise ValueError("Il file_ARPA selezionato non è accessibile.")
+        parse_arpa_file(arpa_path, profile)
+
+        if "file_ARPA_format" not in headers:
+            headers.append("file_ARPA_format")
+            rows = [row + [""] for row in rows]
+        rows[row_index][headers.index("file_ARPA_format")] = json.dumps(
+            profile, ensure_ascii=False, separators=(",", ":")
+        )
+        write_input(path, content, headers, rows)
     return input_preview(path)
 
 
@@ -214,6 +260,9 @@ class Job:
                 raise ValueError("Il CSV è cambiato: ricaricalo e validalo prima di avviare.")
             if preview["errors"]:
                 raise ValueError("Il CSV non è valido:\n" + "\n".join(preview["errors"]))
+            if preview["arpa_formats_pending"]:
+                rows = ", ".join(str(index + 2) for index in preview["arpa_formats_pending"])
+                raise ValueError(f"Approva il formato ARPA per le righe {rows} prima di avviare.")
             self.state = {"status": "running", "log": "", "graphs": []}
             self.graph_files = []
             self.graph_job_id = None
@@ -353,7 +402,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(404, {"error": "Risorsa non trovata."})
 
     def do_POST(self):
-        if self.path not in ("/api/run", "/api/input"):
+        if self.path not in ("/api/run", "/api/input", "/api/arpa/preview", "/api/arpa/approve"):
             self.send_json(404, {"error": "Risorsa non trovata."})
             return
         if self.headers.get("Content-Type") != "application/json" or self.headers.get("X-Requested-With") != "verifica-eventi":
@@ -366,6 +415,19 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("Dati non validi.")
+            if self.path == "/api/arpa/preview":
+                arpa_path = data_path(data.get("path"))
+                if not arpa_path.is_file():
+                    raise ValueError("Il file_ARPA selezionato non è accessibile.")
+                from verifica_eventi_lib.arpa_import import preview_arpa_file
+                self.send_json(200, preview_arpa_file(arpa_path, data.get("profile")))
+                return
+            if self.path == "/api/arpa/approve":
+                input_file = data_path(data.get("input"), allow_virtual=True)
+                self.send_json(200, save_arpa_format(
+                    input_file, data.get("version"), data.get("row_index"), data.get("profile")
+                ))
+                return
             input_file = data_path(data.get("input"), allow_virtual=True)
             if self.path == "/api/input":
                 self.send_json(200, save_input(input_file, data.get("version"), data.get("rows")))
