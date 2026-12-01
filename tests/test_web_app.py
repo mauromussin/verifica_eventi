@@ -1,11 +1,14 @@
 import http.client
 import json
+import os
 import tempfile
 import threading
 import time
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+from urllib.parse import quote
 
 from PyPDF2 import PdfReader
 import web_app
@@ -16,7 +19,12 @@ class WebIntegrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
         cls.root = Path(cls.temp.name)
+        cls.host_root = PureWindowsPath(r"E:\Checklist")
+        cls.environment = patch.dict(os.environ, {"DATA_ROOT": str(cls.root), "HOST_DATA_DIR": str(cls.host_root)})
+        cls.environment.start()
+        cls.original_root, cls.original_host, cls.original_job = web_app.DATA_ROOT, web_app.HOST_DATA_DIR, web_app.JOB
         web_app.DATA_ROOT = cls.root
+        web_app.HOST_DATA_DIR = cls.host_root
         web_app.JOB = web_app.Job()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), web_app.Handler)
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
@@ -33,7 +41,7 @@ class WebIntegrationTests(unittest.TestCase):
         cls.csv = cls.root / "VBS-test.csv"
         cls.csv.write_text(
             "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
-            f"Test;100;{station};{arpa};60;3;0\n"
+            "Test;100;/data/station.txt;arpa.txt;60;3;0\n"
         )
 
     @classmethod
@@ -41,16 +49,22 @@ class WebIntegrationTests(unittest.TestCase):
         cls.server.shutdown()
         cls.server.server_close()
         cls.thread.join()
+        web_app.DATA_ROOT, web_app.HOST_DATA_DIR, web_app.JOB = cls.original_root, cls.original_host, cls.original_job
+        cls.environment.stop()
         cls.temp.cleanup()
 
-    def request(self, method, path, body=None, headers=None):
+    def raw_request(self, method, path, body=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=10)
         try:
             conn.request(method, path, body=body, headers=headers or {})
             response = conn.getresponse()
-            return response.status, json.loads(response.read())
+            return response.status, dict(response.getheaders()), response.read()
         finally:
             conn.close()
+
+    def request(self, method, path, body=None, headers=None):
+        status, _, body = self.raw_request(method, path, body, headers)
+        return status, json.loads(body)
 
     def submit(self, data):
         return self.post("/api/run", data)
@@ -61,7 +75,7 @@ class WebIntegrationTests(unittest.TestCase):
         })
 
     def preview(self, path):
-        status, data = self.request("GET", "/api/input?path=" + path)
+        status, data = self.request("GET", "/api/input?path=" + quote(path, safe=""))
         self.assertEqual(status, 200)
         return data
 
@@ -78,10 +92,12 @@ class WebIntegrationTests(unittest.TestCase):
         status, data = self.request("GET", "/api/browse?path=/")
         self.assertEqual(status, 200)
         self.assertIn("VBS-test.csv", [item["name"] for item in data["entries"]])
-        self.assertEqual(data["path"], "/data")
+        self.assertEqual(data["path"], str(self.host_root))
+        self.assertIsNone(data["parent"])
         (self.root / "data").mkdir(exist_ok=True)
         status, data = self.request("GET", "/api/browse?path=/data/data")
-        self.assertEqual((status, data["path"]), (200, "/data/data"))
+        self.assertEqual((status, data["path"]), (200, str(self.host_root / "data")))
+        self.assertEqual(data["parent"], str(self.host_root))
         self.assertEqual(self.request("GET", "/api/browse?path=/../")[0], 400)
         self.assertEqual(self.submit({"input": "/VBS-test.csv", "output": "/../outside", "start_page": 10})[0], 400)
         self.assertEqual(self.submit({"input": "/VBS-test.csv", "output": "/out", "start_page": 0})[0], 400)
@@ -91,12 +107,13 @@ class WebIntegrationTests(unittest.TestCase):
         path = self.root / "VBS-edit.csv"
         path.write_text(
             "\ufeffNome;id;file_staz;file_ARPA;thr;dur;lag;Note\r\n"
-            f'"Prima; stazione";101;{self.root / "station.txt"};{self.root / "arpa.txt"};60;3;0;"nota; originale"\r\n',
+            '"Prima; stazione";101;/data/station.txt;arpa.txt;60;3;0;"nota; originale"\r\n',
             encoding="utf-8", newline="",
         )
         data = self.preview("/data/VBS-edit.csv")
         self.assertEqual(data["errors"], [])
         self.assertEqual(data["rows"][0][-1], "nota; originale")
+        self.assertEqual(data["rows"][0][2:4], [str(self.host_root / "station.txt"), str(self.host_root / "arpa.txt")])
         initial = path.read_bytes()
         data["rows"][0][4] = "non valido"
         status, error = self.post("/api/input", {"input": "/data/VBS-edit.csv", "version": data["version"], "rows": data["rows"]})
@@ -111,7 +128,13 @@ class WebIntegrationTests(unittest.TestCase):
         self.assertEqual(saved["rows"], data["rows"])
         self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"))
         self.assertIn(b"\r\n", path.read_bytes())
+        self.assertIn(b"/data/station.txt;arpa.txt", path.read_bytes())
         self.assertNotEqual(saved["version"], data["version"])
+        (self.root / "nuovo arpa.txt").write_text("misura\n")
+        saved["rows"][0][3] = str(self.host_root / "nuovo arpa.txt")
+        status, _ = self.post("/api/input", {"input": "/data/VBS-edit.csv", "version": saved["version"], "rows": saved["rows"]})
+        self.assertEqual(status, 200)
+        self.assertIn(str(self.host_root / "nuovo arpa.txt"), path.read_text(encoding="utf-8-sig"))
         status, error = self.post("/api/input", {"input": "/data/VBS-edit.csv", "version": data["version"], "rows": data["rows"]})
         self.assertEqual(status, 400)
         self.assertIn("cambiato", error["error"])
@@ -135,33 +158,107 @@ class WebIntegrationTests(unittest.TestCase):
         output = self.root / "output"
         output.mkdir(exist_ok=True)
         (output / "999_old.html.png").write_bytes(b"old")
-        version = self.preview("/data/VBS-test.csv")["version"]
+        (output / "999_output_events.html").write_text("vecchio grafico")
+        input_path = str(self.host_root / "VBS-test.csv")
+        version = self.preview(input_path)["version"]
+        previous_url = None
         for page in (10, 15):
-            request = {"input": "/data/VBS-test.csv", "output": "/data/output", "start_page": page, "version": version}
+            request = {"input": input_path, "output": str(self.host_root / "output"), "start_page": page, "version": version}
             status, _ = self.submit(request)
             self.assertEqual(status, 202)
+            if previous_url:
+                self.assertEqual(self.request("GET", "/" + previous_url)[0], 404)
             self.assertEqual(self.submit(request)[0], 400)
             result = self.wait_for_job()
             self.assertEqual(result["status"], "success", result["log"])
+            self.assertEqual([graph["name"] for graph in result["graphs"]], ["100_output_events.html"])
+            previous_url = result["graphs"][0]["url"]
+            status, headers, body = self.raw_request("GET", "/" + previous_url)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "text/html; charset=utf-8")
+            self.assertIn("sandbox allow-scripts", headers["Content-Security-Policy"])
+            self.assertIn(b"Plotly.newPlot", body)
             self.assertIn(str(page), PdfReader(output / "Allegato_completo.pdf").pages[0].extract_text())
             self.assertTrue((output / "100_output_events.html").is_file())
             self.assertTrue((output / "100_output_events.html.png").is_file())
             self.assertEqual((output / "100_output_events.html.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
             self.assertTrue((output / "100_output_events.pdf").is_file())
         self.assertFalse(list(output.glob(".verifica-eventi-*")))
+        self.assertEqual(self.request("GET", "/api/graphs/invalid/0")[0], 404)
+        self.assertEqual(self.request("GET", "/api/graphs/invalid/../VBS-test.csv")[0], 404)
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "outside.html"
+            target.write_text("esterno")
+            graph = output / "100_output_events.html"
+            backup = output / "graph-backup"
+            graph.rename(backup)
+            try:
+                try:
+                    graph.symlink_to(target)
+                except OSError:
+                    self.skipTest("Il sistema non consente la creazione di collegamenti simbolici.")
+                self.assertEqual(self.request("GET", "/" + previous_url)[0], 404)
+            finally:
+                graph.unlink(missing_ok=True)
+                backup.rename(graph)
 
     def test_failure_is_visible(self):
         broken_arpa = self.root / "broken.txt"
         broken_arpa.write_text("dati incompleti\n")
         bad = self.root / "VBS-bad.csv"
         bad.write_text("Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
-                       f"Test;100;{self.root / 'station.txt'};{broken_arpa};60;3;0\n")
+                       "Test;100;/data/station.txt;/data/broken.txt;60;3;0\n")
         version = self.preview("/data/VBS-bad.csv")["version"]
         status, _ = self.submit({"input": "/VBS-bad.csv", "output": "/failed", "start_page": 10, "version": version})
         self.assertEqual(status, 202)
         result = self.wait_for_job()
         self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["graphs"], [])
         self.assertIn("Nessuna stazione elaborata", result["log"])
+
+    def test_measurement_paths_must_stay_inside_host_root(self):
+        path = self.root / "VBS-paths.csv"
+        path.write_text(
+            "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
+            "Test;100;E:\\Checklist-other\\station.txt;../arpa.txt;60;3;0\n"
+        )
+        data = self.preview(str(self.host_root / path.name))
+        self.assertTrue(any("file_staz" in error and str(self.host_root) in error for error in data["errors"]))
+        self.assertTrue(any("file_ARPA" in error and str(self.host_root) in error for error in data["errors"]))
+        self.assertEqual(self.submit({"input": str(self.host_root / path.name), "output": str(self.host_root / "out"),
+                                      "start_page": 10, "version": data["version"]})[0], 400)
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "outside.txt"
+            target.write_text("misura\n")
+            link = self.root / "outside-link.txt"
+            try:
+                link.symlink_to(target)
+            except OSError:
+                self.skipTest("Il sistema non consente la creazione di collegamenti simbolici.")
+            path.write_text(
+                "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
+                "Test;100;outside-link.txt;/data/../outside.txt;60;3;0\n"
+            )
+            data = self.preview(str(self.host_root / path.name))
+            self.assertTrue(any("file_staz" in error for error in data["errors"]))
+            self.assertTrue(any("file_ARPA" in error for error in data["errors"]))
+
+    def test_windows_paths_are_translated_for_validation_and_processing(self):
+        path = self.root / "VBS-windows.csv"
+        path.write_text(
+            "Nome;id;file_staz;file_ARPA;thr;dur;lag\n"
+            f"Test;100;{self.host_root / 'station.txt'};{self.host_root / 'arpa.txt'};60;3;0\n"
+        )
+        data = self.preview(str(self.host_root / path.name))
+        self.assertEqual(data["errors"], [])
+        status, _ = self.submit({"input": str(self.host_root / path.name), "output": str(self.host_root / "windows-out"),
+                                 "start_page": 10, "version": data["version"]})
+        self.assertEqual(status, 202)
+        result = self.wait_for_job()
+        self.assertEqual(result["status"], "success", result["log"])
+        self.assertIn(str(self.host_root), result["log"])
+        self.assertNotIn(str(self.root), result["log"])
+        self.assertTrue((self.root / "windows-out" / "Allegato_completo.pdf").is_file())
 
 
 if __name__ == "__main__":

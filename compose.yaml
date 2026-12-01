@@ -1,6 +1,8 @@
 services:
   verifica_eventi:
     build: .
+    environment:
+      HOST_DATA_DIR: ${HOST_DATA_DIR:-E:\Checklist}
     ports:
       - "127.0.0.1:${WEB_PORT:-8766}:8000"
     volumes:

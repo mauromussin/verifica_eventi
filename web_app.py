@@ -4,7 +4,9 @@ import io
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -14,27 +16,61 @@ from urllib.parse import parse_qs, urlsplit
 
 
 DATA_ROOT = Path(os.environ.get("DATA_ROOT", "/data")).resolve()
+host_root = os.environ.get("HOST_DATA_DIR", str(DATA_ROOT))
+HOST_DATA_DIR = PureWindowsPath(host_root) if PureWindowsPath(host_root).drive else PurePosixPath(host_root)
+if not HOST_DATA_DIR.is_absolute():
+    raise ValueError("HOST_DATA_DIR deve essere un percorso assoluto.")
 INDEX = Path(__file__).parent / "web" / "index.html"
 MAX_LOG = 100_000
 MAX_CSV_BYTES = 2_000_000
 REQUIRED_COLUMNS = ("Nome", "id", "file_staz", "file_ARPA", "thr", "dur", "lag")
 
 
-def data_path(value):
+def data_path(value, *, allow_virtual=False):
     if not isinstance(value, str) or "\x00" in value:
         raise ValueError("Percorso non valido.")
-    if value == "/data":
-        value = "/"
-    elif value.startswith("/data/"):
-        value = value[5:]
-    path = (DATA_ROOT / value.lstrip("/")).resolve()
+    windows_path = PureWindowsPath(value)
+    if isinstance(HOST_DATA_DIR, PureWindowsPath) and windows_path.is_absolute():
+        if not windows_path.is_relative_to(HOST_DATA_DIR):
+            raise ValueError(f"Il percorso deve essere all'interno di {HOST_DATA_DIR}.")
+        parts = windows_path.relative_to(HOST_DATA_DIR).parts
+    elif windows_path.drive:
+        raise ValueError(f"Il percorso deve essere all'interno di {HOST_DATA_DIR}.")
+    else:
+        normalized = value.replace("\\", "/")
+        posix_path = PurePosixPath(normalized)
+        if isinstance(HOST_DATA_DIR, PurePosixPath) and posix_path.is_absolute() and posix_path.is_relative_to(HOST_DATA_DIR):
+            parts = posix_path.relative_to(HOST_DATA_DIR).parts
+        elif normalized == "/data" or normalized.startswith("/data/"):
+            parts = PurePosixPath(normalized[5:].lstrip("/")).parts
+        elif posix_path.is_absolute():
+            if not allow_virtual:
+                raise ValueError(f"Il percorso deve essere all'interno di {HOST_DATA_DIR}.")
+            parts = PurePosixPath(normalized.lstrip("/")).parts
+        else:
+            parts = posix_path.parts
+    path = DATA_ROOT.joinpath(*parts).resolve()
     if not path.is_relative_to(DATA_ROOT):
-        raise ValueError("Il percorso deve essere all'interno di /data.")
+        raise ValueError(f"Il percorso deve essere all'interno di {HOST_DATA_DIR}.")
     return path
 
 
 def display_path(path):
-    return "/data" if path == DATA_ROOT else "/data/" + path.relative_to(DATA_ROOT).as_posix()
+    return str(HOST_DATA_DIR.joinpath(*path.relative_to(DATA_ROOT).parts))
+
+
+def display_rows(headers, rows):
+    indices = [headers.index(name) for name in ("file_staz", "file_ARPA") if name in headers]
+    displayed = [row.copy() for row in rows]
+    for row in displayed:
+        for index in indices:
+            if row[index].strip():
+                try:
+                    row[index] = display_path(data_path(row[index]))
+                except ValueError:
+                    # Keep invalid values visible; validation reports the error.
+                    pass
+    return displayed
 
 
 def read_input(path):
@@ -69,7 +105,7 @@ def validate_input(path, headers, rows):
         errors.append("Il CSV non contiene stazioni.")
     from verifica_eventi_lib.report_merge import get_custom_order_for_airport
     try:
-        get_custom_order_for_airport(str(path))
+        get_custom_order_for_airport(display_path(path))
     except ValueError as exc:
         errors.append(str(exc))
     seen_ids = set()
@@ -89,8 +125,13 @@ def validate_input(path, headers, rows):
             except ValueError:
                 errors.append(f"Riga {number}: id deve essere un intero non negativo.")
         for field in ("file_staz", "file_ARPA"):
-            if values[field].strip() and not Path(values[field]).is_file():
-                errors.append(f"Riga {number}: {field} non è un file accessibile: {values[field]}")
+            if values[field].strip():
+                try:
+                    file_path = data_path(values[field])
+                    if not file_path.is_file():
+                        errors.append(f"Riga {number}: {field} non è un file accessibile: {display_path(file_path)}")
+                except ValueError as exc:
+                    errors.append(f"Riga {number}: {field}: {exc}")
         if values["thr"].strip():
             try:
                 if not math.isfinite(float(values["thr"])):
@@ -111,7 +152,7 @@ def validate_input(path, headers, rows):
 
 def input_preview(path):
     content, headers, rows = read_input(path)
-    return {"headers": headers, "rows": rows,
+    return {"headers": headers, "rows": display_rows(headers, rows),
             "version": hashlib.sha256(content).hexdigest(),
             "errors": validate_input(path, headers, rows)}
 
@@ -133,7 +174,14 @@ def save_input(path, version, rows):
         buffer = io.StringIO(newline="")
         writer = csv.writer(buffer, delimiter=";", lineterminator="\r\n" if b"\r\n" in content else "\n")
         writer.writerow(headers)
-        writer.writerows(rows)
+        displayed_originals = display_rows(headers, original_rows)
+        path_indices = [headers.index(name) for name in ("file_staz", "file_ARPA") if name in headers]
+        saved_rows = [row.copy() for row in rows]
+        for row, original, displayed in zip(saved_rows, original_rows, displayed_originals):
+            for index in path_indices:
+                if row[index] == displayed[index]:
+                    row[index] = original[index]
+        writer.writerows(saved_rows)
         updated = buffer.getvalue().encode("utf-8-sig" if content.startswith(b"\xef\xbb\xbf") else "utf-8")
         if len(updated) > MAX_CSV_BYTES:
             raise ValueError("Il CSV modificato supera la dimensione massima di 2 MB.")
@@ -153,7 +201,9 @@ def save_input(path, version, rows):
 class Job:
     def __init__(self):
         self.lock = threading.Lock()
-        self.state = {"status": "idle", "log": ""}
+        self.state = {"status": "idle", "log": "", "graphs": []}
+        self.graph_files = []
+        self.graph_job_id = None
 
     def start(self, input_file, output_dir, start_page, version):
         with self.lock:
@@ -164,32 +214,66 @@ class Job:
                 raise ValueError("Il CSV è cambiato: ricaricalo e validalo prima di avviare.")
             if preview["errors"]:
                 raise ValueError("Il CSV non è valido:\n" + "\n".join(preview["errors"]))
-            self.state = {"status": "running", "log": ""}
+            self.state = {"status": "running", "log": "", "graphs": []}
+            self.graph_files = []
+            self.graph_job_id = None
+            temporary = None
             try:
+                temporary = tempfile.TemporaryDirectory(prefix="verifica-job-")
+                manifest = Path(temporary.name) / "graphs.json"
+                job_id = secrets.token_urlsafe(16)
                 process = subprocess.Popen(
                     [sys.executable, "-u", __file__, "--run", str(input_file),
-                     str(output_dir), str(start_page), version],
+                     str(output_dir), str(start_page), version, str(manifest)],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     text=True, encoding="utf-8", errors="replace",
                 )
             except OSError:
-                self.state = {"status": "failed", "log": "Impossibile avviare l'elaborazione."}
+                if temporary is not None:
+                    temporary.cleanup()
+                self.state = {"status": "failed", "log": "Impossibile avviare l'elaborazione.", "graphs": []}
                 raise
-            threading.Thread(target=self._collect, args=(process,), daemon=True).start()
+            threading.Thread(target=self._collect, args=(process, temporary, manifest, output_dir, job_id), daemon=True).start()
 
-    def _collect(self, process):
-        assert process.stdout is not None
-        with process.stdout:
-            for line in process.stdout:
+    def _collect(self, process, temporary, manifest, output_dir, job_id):
+        with temporary:
+            assert process.stdout is not None
+            with process.stdout:
+                for line in process.stdout:
+                    with self.lock:
+                        line = line.replace(str(DATA_ROOT), str(HOST_DATA_DIR))
+                        self.state["log"] = (self.state["log"] + line)[-MAX_LOG:]
+            code = process.wait()
+            try:
+                names = json.loads(manifest.read_text(encoding="utf-8")) if code == 0 else []
+                if not isinstance(names, list) or not all(
+                    isinstance(name, str) and re.fullmatch(r"[0-9]+_output_events\.html", name)
+                    for name in names
+                ):
+                    raise ValueError("Elenco dei grafici non valido.")
+            except (OSError, ValueError) as exc:
                 with self.lock:
-                    self.state["log"] = (self.state["log"] + line)[-MAX_LOG:]
-        code = process.wait()
-        with self.lock:
-            self.state["status"] = "success" if code == 0 else "failed"
+                    self.state["log"] = (self.state["log"] + f"\nImpossibile elencare i grafici: {exc}\n")[-MAX_LOG:]
+                    self.state["status"] = "failed"
+                return
+            with self.lock:
+                self.graph_files = [output_dir / name for name in names]
+                self.graph_job_id = job_id if code == 0 else None
+                self.state["graphs"] = [
+                    {"name": name, "url": f"api/graphs/{job_id}/{index}"}
+                    for index, name in enumerate(names)
+                ]
+                self.state["status"] = "success" if code == 0 else "failed"
 
     def snapshot(self):
         with self.lock:
             return self.state.copy()
+
+    def graph_file(self, job_id, index):
+        with self.lock:
+            if self.state["status"] != "success" or job_id != self.graph_job_id or index >= len(self.graph_files):
+                return None
+            return self.graph_files[index]
 
 
 JOB = Job()
@@ -215,16 +299,41 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         elif url.path == "/api/status":
-            self.send_json(200, JOB.snapshot())
+            self.send_json(200, {**JOB.snapshot(), "data_root": str(HOST_DATA_DIR)})
+        elif re.fullmatch(r"/api/graphs/[A-Za-z0-9_-]+/[0-9]{1,10}", url.path):
+            _, _, _, job_id, index = url.path.split("/")
+            graph = JOB.graph_file(job_id, int(index))
+            try:
+                if graph is None:
+                    raise FileNotFoundError()
+                resolved = graph.resolve(strict=True)
+                if not resolved.is_relative_to(DATA_ROOT) or resolved.parent != graph.parent:
+                    raise FileNotFoundError()
+                body = resolved.read_bytes()
+            except FileNotFoundError:
+                self.send_json(404, {"error": "Grafico non disponibile."})
+                return
+            except OSError:
+                self.send_json(500, {"error": "Impossibile leggere il grafico."})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-downloads; default-src 'none'; "
+                             "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:")
+            self.end_headers()
+            self.wfile.write(body)
         elif url.path == "/api/input":
             try:
-                path = data_path(parse_qs(url.query).get("path", [""])[0])
+                path = data_path(parse_qs(url.query).get("path", [""])[0], allow_virtual=True)
                 self.send_json(200, input_preview(path))
             except (ValueError, OSError) as exc:
                 self.send_json(400, {"error": str(exc)})
         elif url.path == "/api/browse":
             try:
-                path = data_path(parse_qs(url.query).get("path", ["/"])[0])
+                path = data_path(parse_qs(url.query).get("path", [""])[0], allow_virtual=True)
                 if not path.is_dir():
                     raise ValueError("La cartella non esiste.")
                 entries = []
@@ -236,7 +345,8 @@ class Handler(BaseHTTPRequestHandler):
                         entries.append({"name": child.name, "path": display_path(resolved),
                                         "directory": child.is_dir()})
                 entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
-                self.send_json(200, {"path": display_path(path), "entries": entries})
+                parent = display_path(path.parent) if path != DATA_ROOT else None
+                self.send_json(200, {"path": display_path(path), "parent": parent, "entries": entries})
             except (ValueError, OSError) as exc:
                 self.send_json(400, {"error": str(exc)})
         else:
@@ -256,11 +366,11 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 raise ValueError("Dati non validi.")
-            input_file = data_path(data.get("input"))
+            input_file = data_path(data.get("input"), allow_virtual=True)
             if self.path == "/api/input":
                 self.send_json(200, save_input(input_file, data.get("version"), data.get("rows")))
                 return
-            output_dir = data_path(data.get("output"))
+            output_dir = data_path(data.get("output"), allow_virtual=True)
             page = data.get("start_page")
             if not input_file.is_file() or input_file.suffix.lower() != ".csv":
                 raise ValueError("Selezionare un file CSV esistente.")
@@ -280,26 +390,38 @@ def run(input_file, output_dir, start_page, version):
 
     output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".verifica-eventi-", dir=output_dir) as temporary:
-        content, _, _ = read_input(input_file)
+        content, headers, rows = read_input(input_file)
         if hashlib.sha256(content).hexdigest() != version:
             raise ValueError("Il CSV è cambiato dopo la validazione; ripetere l'operazione.")
         snapshot_dir = Path(temporary) / "input"
         snapshot_dir.mkdir()
         snapshot = snapshot_dir / input_file.name
-        snapshot.write_bytes(content)
+        path_indices = [headers.index(name) for name in ("file_staz", "file_ARPA")]
+        for row in rows:
+            for index in path_indices:
+                row[index] = str(data_path(row[index]))
+        with snapshot.open("w", encoding="utf-8", newline="") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow(headers)
+            writer.writerows(rows)
         print(f"Elaborazione di {input_file}...")
         if process_and_merge_files(str(snapshot), temporary) is None:
             raise RuntimeError("Nessuna stazione elaborata; controllare i messaggi precedenti.")
-        merge_all(str(input_file), temporary, start_page)
+        merge_all(display_path(input_file), temporary, start_page)
+        graphs = []
         for file in Path(temporary).iterdir():
             if file.is_file():
+                if re.fullmatch(r"[0-9]+_output_events\.html", file.name):
+                    graphs.append(file.name)
                 os.replace(file, output_dir / file.name)
     print(f"Elaborazione terminata. Risultati in {output_dir}")
+    return sorted(graphs)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 6 and sys.argv[1] == "--run":
-        run(Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
+    if len(sys.argv) == 7 and sys.argv[1] == "--run":
+        graphs = run(Path(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5])
+        Path(sys.argv[6]).write_text(json.dumps(graphs), encoding="utf-8")
     else:
         DATA_ROOT.mkdir(parents=True, exist_ok=True)
         print("Interfaccia disponibile sulla porta 8000.")

@@ -53,20 +53,20 @@ handle /verifica-eventi/* {
 }
 ```
 
-La cartella Windows `E:\Checklist` è montata nel container come `/data`. Se necessario, scegliere un'altra cartella **prima dell'avvio**, senza modificare il file Compose:
+La cartella Windows `E:\Checklist` è la cartella di lavoro visibile nell'interfaccia. Se necessario, scegliere un'altra cartella **assoluta** prima dell'avvio, senza modificare il file Compose:
 
 ```powershell
 $env:HOST_DATA_DIR = 'E:\AltraCartella'
 docker compose up --build -d
 ```
 
-Nella pagina selezionare il CSV con **Sfoglia**, oppure inserirne il percorso sotto `/data` e premere **Carica e valida**. L'anteprima mostra tutte le colonne e gli eventuali errori. Per modificare i valori, spuntare **Modifica**, cambiare le celle e scegliere **Salva modifiche**: il CSV originale viene sovrascritto solo dopo una validazione riuscita. **Annulla modifiche / ricarica** ripristina i dati presenti sul disco. Se il file viene modificato esternamente, occorre ricaricarlo prima di salvare o avviare.
+Nella pagina selezionare il CSV con **Sfoglia**, oppure inserirne il percorso sotto `HOST_DATA_DIR` e premere **Carica e valida**. L'anteprima mostra tutte le colonne e gli eventuali errori. Per modificare i valori, spuntare **Modifica**, cambiare le celle e scegliere **Salva modifiche**: il CSV originale viene sovrascritto solo dopo una validazione riuscita. **Annulla modifiche / ricarica** ripristina i dati presenti sul disco. Se il file viene modificato esternamente, occorre ricaricarlo prima di salvare o avviare.
 
 La validazione controlla intestazioni, valori richiesti e numerici, ID duplicati, esistenza dei file di misura e codice aeroporto nel percorso. Non verifica il formato interno o il contenuto delle misure: eventuali errori di lettura restano visibili nel registro durante l'elaborazione. Il CSV deve essere UTF-8 e non superare 2 MB; il salvataggio mantiene le colonne aggiuntive, ma riscrive il CSV e non crea una copia di backup.
 
-Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il percorso (per esempio `/data/VBS-1-2026/output`); può anche essere nuova. Impostare la prima pagina del PDF unito, predefinita a 10, e avviare l'elaborazione. L'avvio richiede un CSV valido e senza modifiche non salvate. Stato e registro sono visualizzati nella pagina; è consentita una sola elaborazione alla volta.
+Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il percorso (per esempio `E:\Checklist\VBS-1-2026\output`); può anche essere nuova. Impostare la prima pagina del PDF unito, predefinita a 10, e avviare l'elaborazione. L'avvio richiede un CSV valido e senza modifiche non salvate. Stato e registro sono visualizzati nella pagina; è consentita una sola elaborazione alla volta.
 
-I risultati sono scritti nella cartella di output condivisa. I file con lo stesso nome vengono sovrascritti; gli altri file già presenti non vengono cancellati. I file temporanei della nuova elaborazione sono isolati dai risultati precedenti. Il registro può segnalare stazioni saltate: controllarlo anche quando l'elaborazione termina. Per fermare il servizio usare `docker compose down`.
+I risultati sono scritti nella cartella di output condivisa. Al termine, la sezione **Stato** contiene i collegamenti ai grafici HTML generati dall'ultima elaborazione riuscita. I collegamenti restano disponibili fino al successivo avvio di elaborazione o al riavvio del servizio. I file con lo stesso nome vengono sovrascritti; gli altri file già presenti non vengono cancellati. I file temporanei della nuova elaborazione sono isolati dai risultati precedenti. Il registro può segnalare stazioni saltate: controllarlo anche quando l'elaborazione termina. Per fermare il servizio usare `docker compose down`.
 
 L'immagine costruita usa Kaleido, già presente nell'immagine base, per esportare i grafici.
 
@@ -123,7 +123,7 @@ Nome;id;file_staz;file_ARPA;thr;dur;lag
 Arsago Cimitero;10;Dati_SEA/1009122024.his.txt;Dati_ARPA/Arsago_2024.txt;62;17;0
 ```
 
-Tutte le colonne sono richieste dal programma e ogni riga deve avere valori validi, incluso `lag`. Se un file non è leggibile, la relativa stazione può essere saltata. I percorsi dei file di misura nel CSV devono essere accessibili al processo: con Docker usare percorsi come `/data/...`; i percorsi relativi sono risolti rispetto a `/app/src`, non rispetto al CSV. Nella CLI sono risolti rispetto alla cartella di lavoro da cui si avvia il comando.
+Tutte le colonne sono richieste dal programma e ogni riga deve avere valori validi, incluso `lag`. Se un file non è leggibile, la relativa stazione può essere saltata. Nell'interfaccia web, tutti i file di misura nel CSV devono trovarsi sotto `HOST_DATA_DIR`; sono accettati percorsi assoluti dell'host, relativi a tale cartella e i percorsi `/data/...` dei CSV esistenti. L'anteprima li mostra come percorsi dell'host senza riscrivere quelli non modificati. I percorsi indicano il computer che ospita il servizio, non necessariamente il dispositivo che apre la pagina. Nella CLI i percorsi relativi sono risolti rispetto alla cartella di lavoro da cui si avvia il comando.
 
 Il lettore HIS ricava la data dalla settima riga e legge i dati dopo le prime 16 righe. Per i file ARPA sono riconosciuti due layout: dati separati da `;` dopo 7 righe d'intestazione oppure dati separati da tabulazione dopo 10 righe. I numeri decimali con virgola sono supportati. In entrambi i file i campioni devono essere allineabili per data e ora.
 

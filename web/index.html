@@ -63,10 +63,11 @@
   <main>
     <section>
       <h2>Nuova elaborazione</h2>
-      <p>Seleziona i percorsi nella cartella condivisa <strong>/data</strong>.</p>
+      <p>Seleziona i percorsi nella cartella <strong id="data-root">configurata</strong>.
+        Tutti i percorsi dei file di misura nel CSV devono riferirsi a questa cartella.</p>
       <form id="form">
         <label for="input">File di input CSV</label>
-        <div class="field"><input id="input" required placeholder="/data/VBS-1-2026/VBS-1-2026.csv"><button type="button" id="browse-input">Sfoglia</button><button type="button" id="load-input">Carica e valida</button></div>
+        <div class="field"><input id="input" required><button type="button" id="browse-input">Sfoglia</button><button type="button" id="load-input">Carica e valida</button></div>
         <div id="preview" hidden>
           <label class="check-label"><input type="checkbox" id="edit"> Modifica</label>
           <small>Abilita la modifica delle celle. Salva per aggiornare il CSV originale.</small>
@@ -75,7 +76,7 @@
           <div class="actions"><button type="button" id="save-input" disabled>Salva modifiche</button><button type="button" id="discard-input">Annulla modifiche / ricarica</button></div>
         </div>
         <label for="output">Cartella di output</label>
-        <div class="field"><input id="output" required placeholder="/data/VBS-1-2026/output"><button type="button" id="browse-output">Sfoglia</button></div>
+        <div class="field"><input id="output" required><button type="button" id="browse-output">Sfoglia</button></div>
         <small>Puoi indicare una nuova cartella: verrà creata automaticamente.</small>
         <label for="page">Prima pagina del PDF unito</label>
         <input id="page" type="number" min="1" step="1" value="10" required>
@@ -86,6 +87,10 @@
     <section aria-live="polite">
       <h2>Stato</h2>
       <p id="status">Pronto.</p>
+      <div id="graphs" hidden>
+        <h3>Grafici generati</h3>
+        <ul id="graph-list"></ul>
+      </div>
       <pre id="log" hidden></pre>
     </section>
   </main>
@@ -99,8 +104,9 @@
   </dialog>
   <script>
     const $ = id => document.getElementById(id);
-    let mode = "input", current = "/data";
+    let mode = "input", current = "", currentParent = null;
     let preview = null, previewPath = "", dirty = false, running = false, connected = false, busy = false;
+    let graphSignature = "";
     async function request(url, options) {
       const response = await fetch(url, options);
       const data = await response.json();
@@ -111,8 +117,9 @@
       try {
         const data = await request("api/browse?path=" + encodeURIComponent(path));
         current = data.path;
+        currentParent = data.parent;
         $("current").textContent = current;
-        $("up").disabled = current === "/data";
+        $("up").disabled = currentParent === null;
         $("browse-error").textContent = "";
         $("entries").replaceChildren();
         for (const entry of data.entries) {
@@ -139,12 +146,12 @@
       $("browser-title").textContent = mode === "input" ? "Seleziona il file CSV" : "Seleziona la cartella di output";
       $("select-dir").hidden = mode !== "output";
       $("browser").showModal();
-      browse("/data");
+      browse("");
     }
     $("browse-input").onclick = () => openBrowser("input");
     $("browse-output").onclick = () => openBrowser("output");
     $("close").onclick = () => $("browser").close();
-    $("up").onclick = () => browse(current.substring(0, current.lastIndexOf("/")) || "/data");
+    $("up").onclick = () => browse(currentParent);
     $("select-dir").onclick = () => { $("output").value = current; $("browser").close(); };
     function refreshButtons() {
       const currentPreview = preview && previewPath === $("input").value;
@@ -254,10 +261,29 @@
     async function updateStatus() {
       try {
         const data = await request("api/status");
+        $("data-root").textContent = data.data_root;
+        $("input").placeholder = data.data_root;
+        $("output").placeholder = data.data_root;
         connected = true;
         running = data.status === "running";
         const labels = {idle: "Pronto.", running: "Elaborazione in corso…", success: "Elaborazione terminata.", failed: "Elaborazione non riuscita. Controlla il registro."};
         $("status").textContent = labels[data.status];
+        const signature = JSON.stringify(data.graphs);
+        if (signature !== graphSignature) {
+          graphSignature = signature;
+          $("graph-list").replaceChildren();
+          for (const graph of data.graphs) {
+            const item = document.createElement("li");
+            const link = document.createElement("a");
+            link.href = graph.url;
+            link.textContent = graph.name;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            item.append(link);
+            $("graph-list").append(item);
+          }
+          $("graphs").hidden = data.graphs.length === 0;
+        }
         refreshButtons();
         $("log").hidden = !data.log;
         $("log").textContent = data.log;
