@@ -22,13 +22,36 @@ I moduli principali sono:
 
 ## Avvio con Docker Compose
 
-Sono necessari Docker Desktop avviato e l'accesso all'immagine base `registry.gitlab.com/uo-agf-arpa-lomb/verifica_eventi:latest`. Dalla cartella del repository:
+Sono necessari Docker Desktop avviato, la rete Docker esterna `portal-backend` e l'accesso all'immagine base `registry.gitlab.com/uo-agf-arpa-lomb/verifica_eventi:latest`. Dalla cartella del repository:
 
 ```powershell
 docker compose up --build -d
 ```
 
-Aprire [http://localhost:8765](http://localhost:8765). Il servizio è pubblicato solo su localhost e non prevede autenticazione: non esporlo su una rete non fidata. Se la porta 8765 è occupata, impostare un'altra porta prima dell'avvio, ad esempio `$env:WEB_PORT = '8766'` in PowerShell, e aprire l'indirizzo corrispondente.
+Con Caddy e Authelia configurati, aprire `https://ARPWKSA006997.arpa.local/verifica-eventi/`. Il servizio è accessibile anche senza autenticazione su [http://localhost:8766](http://localhost:8766) e dagli altri container della rete `portal-backend`: riservare tale rete ai servizi fidati. Se la porta 8766 è occupata, impostare un'altra porta prima dell'avvio, ad esempio `$env:WEB_PORT = '8767'` in PowerShell.
+
+Il proxy deve autenticare le richieste con Authelia, inoltrare `/verifica-eventi/*` a `verifica-eventi:8000` dopo aver rimosso il prefisso e reindirizzare `/verifica-eventi` a `/verifica-eventi/`. La porta 8000 è interna al container e non occupa la porta 8000 dell'host.
+
+Nella configurazione Caddy esistente, che deve già raggiungere Authelia, le direttive per l'applicazione sono:
+
+```caddyfile
+@verifica_eventi_root path /verifica-eventi
+redir @verifica_eventi_root /verifica-eventi/ 308
+handle /verifica-eventi/* {
+    route {
+        request_header -Remote-User
+        request_header -Remote-Groups
+        request_header -Remote-Email
+        request_header -Remote-Name
+        forward_auth authelia:9091 {
+            uri /api/authz/forward-auth
+            copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
+        }
+        uri strip_prefix /verifica-eventi
+        reverse_proxy verifica-eventi:8000
+    }
+}
+```
 
 La cartella Windows `E:\Checklist` è montata nel container come `/data`. Se necessario, scegliere un'altra cartella **prima dell'avvio**, senza modificare il file Compose:
 
