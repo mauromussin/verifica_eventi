@@ -22,7 +22,7 @@ I moduli principali sono:
 
 ## Avvio con Docker Compose
 
-Sono necessari Docker Desktop avviato, la rete Docker esterna `portal-backend` e l'accesso all'immagine base `registry.gitlab.com/uo-agf-arpa-lomb/verifica_eventi:latest`. Dalla cartella del repository:
+Sono necessari Docker Desktop avviato, la rete Docker esterna `portal-backend` e l'accesso a Docker Hub per l'immagine base `python:3.11-slim-bookworm`. Dalla cartella del repository:
 
 ```powershell
 docker compose up --build -d
@@ -68,7 +68,71 @@ Selezionare quindi la cartella di output con **Sfoglia**, oppure inserirne il pe
 
 I risultati sono scritti nella cartella di output condivisa. Al termine, la sezione **Stato** contiene i collegamenti ai grafici HTML generati dall'ultima elaborazione riuscita. I collegamenti restano disponibili fino al successivo avvio di elaborazione o al riavvio del servizio. I file con lo stesso nome vengono sovrascritti; gli altri file già presenti non vengono cancellati. I file temporanei della nuova elaborazione sono isolati dai risultati precedenti. Il registro può segnalare stazioni saltate: controllarlo anche quando l'elaborazione termina. Per fermare il servizio usare `docker compose down`.
 
-L'immagine costruita usa Kaleido, già presente nell'immagine base, per esportare i grafici.
+L'immagine è autonoma: parte da `python:3.11-slim-bookworm` e installa `requirements.txt`, che include Kaleido per esportare i grafici.
+
+## CI/CD e deploy su Portainer CE (GitOps polling)
+
+Nessun deploy parte al push, e non servono webhook né runner self-hosted.
+
+- **Build** (`.github/workflows/build-image.yml`): a ogni push su `main` (esclusi `compose.portainer.yaml` e i `.md`) pubblica `ghcr.io/mauromussin/verifica_eventi:sha-<commit completo>` con le label OCI (`org.opencontainers.image.revision` = commit). Non esiste il tag `latest`. Digest e tag sono nel riepilogo del run.
+- **Promozione** (`.github/workflows/promote-image.yml`, solo manuale): richiede l'approvazione dell'environment `production`, verifica che l'immagine esista su GHCR, poi apre una pull request che cambia solo la riga `image:` di `compose.portainer.yaml`. Il commit contiene `[skip ci]` e, essendo creato con `GITHUB_TOKEN`, non avvia altri workflow.
+- **Portainer** (2.45.4 LTS CE) tracca `compose.portainer.yaml` su `main`. Dopo il merge della PR rileva il nuovo commit al polling successivo ed esegue `docker compose up -d`: il container viene ricreato perché il tag è cambiato. Se `main` riceve commit che non cambiano il tag, `up -d` non modifica nulla.
+
+### Prerequisiti GitHub
+
+1. Settings → Actions → General → *Workflow permissions*: abilitare *Allow GitHub Actions to create and approve pull requests*.
+2. Environment `production`: *Required reviewers*.
+3. Se sulla PR sono richiesti controlli di stato, ricordare che le PR create con `GITHUB_TOKEN` non li avviano: usare un'eccezione per `deploy/*` o l'approvazione di un revisore.
+
+### Prerequisiti GHCR
+
+Se il package è privato: in Portainer, *Registries → Add registry → GitHub/Custom* con `ghcr.io`, un utente e un PAT con solo `read:packages`; selezionare quel registry nello stack. Se è pubblico, non serve nulla.
+
+### Configurazione di Portainer
+
+1. Prima di creare lo stack, eseguire almeno una promozione e fare il merge, così `compose.portainer.yaml` contiene un tag reale (il valore iniziale è un segnaposto).
+2. *Stacks → Add stack → Git Repository*: Source/credenziali del repository, *Repository reference* `refs/heads/main`, *Compose path* `compose.portainer.yaml`.
+3. *GitOps updates* attivo, meccanismo **Polling**, *Fetch interval* ad esempio 5 minuti (è il ritardo massimo di aggiornamento).
+4. **Lasciare disattivati** *Re-pull image* e *Force redeployment* (non servono: il tag cambia a ogni promozione).
+5. Variabili d'ambiente opzionali `HOST_DATA_DIR` e `WEB_PORT`: restano ai valori predefiniti del Compose (`E:\Checklist`, 8766).
+
+### Procedura di promozione
+
+1. Verificare che il run di *Build image* sul commit desiderato sia terminato.
+2. *Actions → Promote image → Run workflow*, indicando lo SHA del commit; approvare l'environment `production`.
+3. Rivedere ed eseguire il merge della PR `deploy: sha-<sha>`.
+4. Attendere il polling di Portainer ed eseguire la verifica post-deployment.
+
+### Verifica post-deployment
+
+Sull'host (PowerShell), sostituendo `<sha>` con lo SHA completo promosso:
+
+```powershell
+# Container in esecuzione, immagine e revisione
+$c = docker ps --filter "label=com.docker.compose.service=verifica_eventi" --format "{{.Names}}"
+docker inspect $c --format "{{.Config.Image}}  rev={{index .Config.Labels \"org.opencontainers.image.revision\"}}  started={{.State.StartedAt}}  status={{.State.Status}}"
+
+# Digest locale confrontabile con quello nella PR / nel riepilogo della build
+docker image inspect (docker inspect $c --format "{{.Image}}") --format "{{.RepoDigests}}"
+
+# Risposta del servizio
+curl.exe -s -o NUL -w "%{http_code}\n" http://localhost:8766/
+```
+
+Esito corretto: `Config.Image` termina con `:sha-<sha>`, `rev` è uguale a `<sha>`, il digest coincide con quello della PR, lo stato è `running` e HTTP risponde `200`. In Portainer, *Stacks → verifica_eventi* mostra il commit distribuito e l'immagine del container. Se il tag non è ancora quello atteso, il polling non è ancora avvenuto: attendere l'intervallo o controllare i log di Portainer.
+
+### Rollback
+
+1. Trovare lo SHA della versione precedente: `git log --oneline -- compose.portainer.yaml` (commit `deploy: sha-…`).
+2. Lanciare *Promote image* con quello SHA, approvare, fare il merge della PR. Portainer ridistribuisce al polling successivo.
+3. In alternativa, creare con `git revert` una PR che annulla il commit `deploy:` e fare il merge.
+4. Eseguire la verifica post-deployment. Il rollback richiede che l'immagine precedente sia ancora presente su GHCR (non eliminare i vecchi tag).
+
+### Limitazioni
+
+- Il deploy avviene entro l'intervallo di polling dopo il merge, non subito.
+- L'immagine parte da `python:3.11-slim-bookworm` su Docker Hub (tag mobile per le patch di Python e Debian): il tag `sha-` identifica il codice, mentre il digest registrato nella PR identifica il contenuto esatto dell'immagine.
+- Il polling reagisce a qualunque commit sul branch tracciato, non solo al cambio del tag.
 
 ## Installazione ed esecuzione CLI
 

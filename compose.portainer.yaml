@@ -1,0 +1,23 @@
+# Compose di deployment tracciato da Portainer CE (stack da Repository Git, GitOps polling).
+# La riga "image:" è aggiornata SOLO dal workflow "Promote image" tramite pull request.
+# Il valore attuale è un segnaposto: non creare lo stack prima della prima promozione.
+services:
+  verifica_eventi:
+    image: ghcr.io/mauromussin/verifica_eventi:sha-0000000000000000000000000000000000000000
+    environment:
+      HOST_DATA_DIR: ${HOST_DATA_DIR:-E:\Checklist}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8766}:8000"
+    volumes:
+      - type: bind
+        source: ${HOST_DATA_DIR:-E:\Checklist}
+        target: /data
+    networks:
+      portal-backend:
+        aliases:
+          - verifica-eventi
+    restart: unless-stopped
+
+networks:
+  portal-backend:
+    external: true

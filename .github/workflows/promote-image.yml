@@ -1,0 +1,96 @@
+name: Promote image
+
+# Seleziona una versione già pubblicata su GHCR e apre una pull request che aggiorna
+# l'immagine in compose.portainer.yaml. Portainer (GitOps polling) la distribuisce dopo il merge.
+# Rollback: stesso workflow con lo SHA di una versione precedente.
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "SHA del commit la cui immagine (sha-<commit>) va distribuita (7-40 caratteri esadecimali)"
+        required: true
+        type: string
+
+concurrency:
+  group: promote-image
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  COMPOSE_FILE: compose.portainer.yaml
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    # L'environment "production" deve avere Required reviewers (approvazione manuale).
+    environment: production
+    permissions:
+      contents: write
+      pull-requests: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Risolvi SHA completo
+        id: sha
+        env:
+          INPUT_SHA: ${{ inputs.commit_sha }}
+        run: |
+          [[ "$INPUT_SHA" =~ ^[0-9a-f]{7,40}$ ]] || { echo "::error::commit_sha non valido"; exit 1; }
+          FULL=$(git rev-parse --verify "${INPUT_SHA}^{commit}") || { echo "::error::commit non trovato su main"; exit 1; }
+          git merge-base --is-ancestor "$FULL" origin/main || { echo "::error::il commit non appartiene a main"; exit 1; }
+          echo "full=$FULL" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verifica che l'immagine esista su GHCR
+        id: image
+        run: |
+          OUT=$(docker buildx imagetools inspect "$IMAGE:sha-${{ steps.sha.outputs.full }}") \
+            || { echo "::error::immagine non trovata: build non completata per questo commit?"; exit 1; }
+          echo "digest=$(echo "$OUT" | awk '/^Digest:/ {print $2; exit}')" >> "$GITHUB_OUTPUT"
+
+      - name: Aggiorna riferimento immagine
+        id: update
+        run: |
+          NEW="image: ${IMAGE}:sha-${{ steps.sha.outputs.full }}"
+          sed -i -E "s|^([[:space:]]*)image: ${IMAGE}:.*$|\1${NEW}|" "$COMPOSE_FILE"
+          grep -qxF "    $NEW" "$COMPOSE_FILE" || { echo "::error::riga image non aggiornata"; exit 1; }
+          if git diff --quiet -- "$COMPOSE_FILE"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Il compose già punta a questa immagine: nessuna PR."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Crea pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ steps.sha.outputs.full }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          BRANCH="deploy/sha-${SHA:0:12}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add "$COMPOSE_FILE"
+          git commit -m "deploy: sha-${SHA:0:12} [skip ci]"
+          git push origin "$BRANCH"
+          gh pr create --base main --head "$BRANCH" \
+            --title "deploy: sha-${SHA:0:12}" \
+            --body "Promozione dell'immagine \`${IMAGE}:sha-${SHA}\`
+
+          - Commit sorgente: ${SHA}
+          - Digest: \`${DIGEST}\`
+          - Richiesta da: @${{ github.actor }} (run ${{ github.run_id }})
+
+          Al merge Portainer rileverà il commit con il GitOps polling e ridistribuirà lo stack.
+          Dopo il deploy seguire la verifica post-deployment del README."
