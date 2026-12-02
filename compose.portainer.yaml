@@ -3,7 +3,7 @@
 # Il valore attuale è un segnaposto: non creare lo stack prima della prima promozione.
 services:
   verifica_eventi:
-    image: ghcr.io/mauromussin/verifica_eventi:sha-0000000000000000000000000000000000000000
+    image: ghcr.io/mauromussin/verifica_eventi:sha-0ce97585c992530ba45ec3fa7058fa602128b235
     environment:
       HOST_DATA_DIR: ${HOST_DATA_DIR:-E:\Checklist}
     ports:
